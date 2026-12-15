@@ -1,0 +1,28 @@
+# Local agent / editor tooling (not part of the project)
+CLAUDE.md
+t3.json
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Go build and test output
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+cover.html
+/tmp/
+go.work
+go.work.sum
+
+# Load-test output
+loadtest/results/*.json
+!loadtest/results/.gitkeep
