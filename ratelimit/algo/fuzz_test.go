@@ -127,14 +127,18 @@ func FuzzTokenBucketInvariants(f *testing.F) {
 
 		var st *TokenBucketState
 		now := int64(1_700_000_000_000_000)
-		monotonicNow := now
+		var monotonicNow int64
 		allowed := make([]fuzzEvent, 0, len(steps))
 
 		for i, step := range steps {
 			if now+step.advanceUs >= 0 {
 				now += step.advanceUs
 			}
-			monotonicNow = max(monotonicNow, now)
+			if i == 0 {
+				monotonicNow = now
+			} else {
+				monotonicNow = max(monotonicNow, now)
+			}
 			next, dec, _ := TokenBucket(st, now, lim, step.cost)
 			st = &next
 			if !dec.Allowed {
@@ -192,14 +196,18 @@ func FuzzGCRAInvariants(f *testing.F) {
 
 		var st *GCRAState
 		now := int64(1_700_000_000_000_000)
-		monotonicNow := now
+		var monotonicNow int64
 		allowed := make([]fuzzEvent, 0, len(steps))
 
 		for i, step := range steps {
 			if now+step.advanceUs >= 0 {
 				now += step.advanceUs
 			}
-			monotonicNow = max(monotonicNow, now)
+			if i == 0 {
+				monotonicNow = now
+			} else {
+				monotonicNow = max(monotonicNow, now)
+			}
 			next, dec, _ := GCRA(st, now, lim, step.cost)
 			st = &next
 			if !dec.Allowed {
