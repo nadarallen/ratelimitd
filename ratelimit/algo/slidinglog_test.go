@@ -156,9 +156,59 @@ func TestSlidingLogDenyDoesNotMutate(t *testing.T) {
 		t.Fatalf("returned entries = %v, want %v", next.Entries, wantPruned)
 	}
 
-	// Mutating returned slice must not affect input slice.
-	next.Entries[0] = 999
-	if !slices.Equal(st.Entries, origCopy) {
-		t.Fatal("returned slice aliases input slice")
+	// An allowed call appends past the pruned view; the input's own
+	// elements must stay intact.
+	lim.Rate = 10
+	if _, dec, _ = SlidingLog(st, now, lim, 1); !dec.Allowed {
+		t.Fatal("expected allow with higher rate")
 	}
+	if !slices.Equal(st.Entries, origCopy) {
+		t.Fatalf("input state was mutated on allow: got %v, want %v", st.Entries, origCopy)
+	}
+}
+
+// BenchmarkSlidingLogFull measures a near-full log (rate 10000) on the allow
+// and deny paths.
+func BenchmarkSlidingLogFull(b *testing.B) {
+	lim := ratelimit.Limit{
+		Algorithm: ratelimit.SlidingWindow,
+		Rate:      10_000,
+		Period:    time.Second,
+	}
+	newEntries := func(n int) []int64 {
+		entries := make([]int64, n)
+		for i := range entries {
+			entries[i] = int64(i) * 100
+		}
+		return entries
+	}
+
+	b.Run("allowed", func(b *testing.B) {
+		const initial = 9_000
+		st := SlidingLogState{Entries: newEntries(initial)}
+		now := int64(initial) * 100
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			now += 100
+			next, dec, _ := SlidingLog(&st, now, lim, 1)
+			if !dec.Allowed {
+				b.Fatal("expected allow in steady state")
+			}
+			st = next
+		}
+	})
+
+	b.Run("denied", func(b *testing.B) {
+		st := SlidingLogState{Entries: newEntries(10_000)}
+		now := int64(9_999) * 100
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			_, dec, _ := SlidingLog(&st, now, lim, 1)
+			if dec.Allowed {
+				b.Fatal("expected deny on a full log")
+			}
+		}
+	})
 }

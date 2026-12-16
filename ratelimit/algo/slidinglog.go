@@ -17,19 +17,23 @@ type SlidingLogState struct {
 // starts with an empty log. It returns the updated state, the rate-limit
 // decision, and the state TTL in microseconds.
 // The limit and cost are assumed to be pre-validated.
+//
+// The input slice is never modified within its length. The returned
+// Entries may share its backing array (reslice or append), so the caller
+// transfers ownership of state to the returned value and must not reuse
+// the old state afterwards.
 func SlidingLog(state *SlidingLogState, nowUs int64, l ratelimit.Limit, cost int64) (SlidingLogState, ratelimit.Decision, int64) {
 	periodUs := l.Period.Microseconds()
 	cutoff := nowUs - periodUs
 
+	// Prune by reslicing: reading never writes, so the caller's slice is
+	// not corrupted. The result may alias state.Entries.
 	var pruned []int64
 	if state != nil && len(state.Entries) > 0 {
 		idx := sort.Search(len(state.Entries), func(i int) bool {
 			return state.Entries[i] > cutoff
 		})
-		if idx < len(state.Entries) {
-			pruned = make([]int64, len(state.Entries)-idx)
-			copy(pruned, state.Entries[idx:])
-		}
+		pruned = state.Entries[idx:]
 	}
 
 	count := int64(len(pruned))
@@ -42,14 +46,14 @@ func SlidingLog(state *SlidingLogState, nowUs int64, l ratelimit.Limit, cost int
 		allowed = true
 		remaining = l.Rate - count - cost
 		if cost > 0 {
-			out := make([]int64, len(pruned)+int(cost))
 			if len(pruned) == 0 || nowUs >= pruned[len(pruned)-1] {
-				copy(out, pruned)
-				for i := len(pruned); i < len(out); i++ {
-					out[i] = nowUs
+				// Common case: append in place (amortised O(cost)).
+				for range cost {
+					entries = append(entries, nowUs)
 				}
 			} else {
 				// Keep Entries sorted ascending even if clock skews backwards.
+				out := make([]int64, len(pruned)+int(cost))
 				pos := sort.Search(len(pruned), func(i int) bool {
 					return pruned[i] > nowUs
 				})
@@ -58,8 +62,8 @@ func SlidingLog(state *SlidingLogState, nowUs int64, l ratelimit.Limit, cost int
 					out[i] = nowUs
 				}
 				copy(out[pos+int(cost):], pruned[pos:])
+				entries = out
 			}
-			entries = out
 		}
 	} else {
 		allowed = false
