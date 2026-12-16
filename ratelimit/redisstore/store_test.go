@@ -24,9 +24,10 @@ import (
 func newTestClient(t *testing.T, addr string) *redis.Client {
 	t.Helper()
 	rdb := redis.NewClient(&redis.Options{
-		Addr:        addr,
-		DialTimeout: 500 * time.Millisecond,
-		ReadTimeout: 500 * time.Millisecond,
+		Addr:                  addr,
+		DialTimeout:           500 * time.Millisecond,
+		ReadTimeout:           500 * time.Millisecond,
+		ContextTimeoutEnabled: true,
 	})
 	t.Cleanup(func() { _ = rdb.Close() })
 	return rdb
@@ -35,6 +36,36 @@ func newTestClient(t *testing.T, addr string) *redis.Client {
 func TestNewRequiresClient(t *testing.T) {
 	if _, err := New(Options{}); err == nil {
 		t.Fatal("New(Options{}) = nil error, want non-nil")
+	}
+}
+
+func TestNewRequiresContextTimeoutEnabled(t *testing.T) {
+	mr := miniredis.RunT(t)
+
+	single := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = single.Close() })
+
+	cluster := redis.NewClusterClient(&redis.ClusterOptions{Addrs: []string{mr.Addr()}})
+	t.Cleanup(func() { _ = cluster.Close() })
+
+	ring := redis.NewRing(&redis.RingOptions{Addrs: map[string]string{"s1": mr.Addr()}})
+	t.Cleanup(func() { _ = ring.Close() })
+
+	cases := []struct {
+		name   string
+		client redis.UniversalClient
+	}{
+		{name: "client", client: single},
+		{name: "cluster_client", client: cluster},
+		{name: "ring", client: ring},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := New(Options{Client: tc.client}); err == nil {
+				t.Fatalf("New() with %s without ContextTimeoutEnabled = nil error, want error", tc.name)
+			}
+		})
 	}
 }
 
@@ -230,12 +261,11 @@ func TestTimeout(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = rdb.Close() })
 
-	store, err := New(Options{Client: rdb, Timeout: 500 * time.Millisecond})
+	store, err := New(Options{Client: rdb, Timeout: 20 * time.Millisecond})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	store.timeout = 20 * time.Millisecond
 
 	stall.Store(true)
 

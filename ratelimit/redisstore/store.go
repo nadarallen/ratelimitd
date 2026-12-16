@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	defaultKeyPrefix = "rld"
-	defaultTimeout   = 50 * time.Millisecond
+	defaultKeyPrefix   = "rld"
+	defaultTimeout     = 50 * time.Millisecond
+	defaultLoadTimeout = 5 * time.Second
 )
 
 var _ ratelimit.Limiter = (*Store)(nil)
@@ -49,8 +50,8 @@ type Store struct {
 
 // New constructs a Store and eagerly loads its Lua scripts into Redis via SCRIPT LOAD.
 func New(opts Options) (*Store, error) {
-	if opts.Client == nil {
-		return nil, errors.New("redisstore: client is required")
+	if err := checkClientOptions(opts.Client); err != nil {
+		return nil, err
 	}
 	prefix := opts.KeyPrefix
 	if prefix == "" {
@@ -65,7 +66,8 @@ func New(opts Options) (*Store, error) {
 		clk = clock.Real()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	// Startup dial + three sequential SCRIPT LOADs need a larger budget than per-call Timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), max(timeout, defaultLoadTimeout))
 	defer cancel()
 
 	scripts, err := loadScripts(ctx, opts.Client)
@@ -80,6 +82,36 @@ func New(opts Options) (*Store, error) {
 		clk:     clk,
 		scripts: scripts,
 	}, nil
+}
+
+func checkClientOptions(client redis.UniversalClient) error {
+	if client == nil {
+		return errors.New("redisstore: client is required")
+	}
+	var enabled bool
+	switch c := client.(type) {
+	case *redis.Client:
+		if c == nil {
+			return errors.New("redisstore: client is required")
+		}
+		enabled = c.Options().ContextTimeoutEnabled
+	case *redis.ClusterClient:
+		if c == nil {
+			return errors.New("redisstore: client is required")
+		}
+		enabled = c.Options().ContextTimeoutEnabled
+	case *redis.Ring:
+		if c == nil {
+			return errors.New("redisstore: client is required")
+		}
+		enabled = c.Options().ContextTimeoutEnabled
+	default:
+		return nil
+	}
+	if !enabled {
+		return errors.New("redisstore: client must have ContextTimeoutEnabled set")
+	}
+	return nil
 }
 
 // Ping verifies Redis connectivity within the configured Timeout.
