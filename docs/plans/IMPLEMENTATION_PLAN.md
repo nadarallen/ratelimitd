@@ -41,7 +41,7 @@ run the acceptance command, then tick the box in the same commit. Unit tests nev
 **Acceptance:** `go mod tidy && make check`
 **Done when:** the command passes and no generated/output files are tracked.
 
-### - [ ] M0.2 Clock package
+### - [x] M0.2 Clock package
 **Files:** `clock/clock.go`, `clock/fake.go`, `clock/clock_test.go`
 **Signatures:**
 ```go
