@@ -16,23 +16,25 @@ import (
 )
 
 const (
-	defaultShards = 64
-	fnvOffset64   = 14695981039346656037
-	fnvPrime64    = 1099511628211
+	defaultShards        = 64
+	defaultMaxKeys       = 1_000_000
+	defaultSweepInterval = time.Minute
+	fnvOffset64          = 14695981039346656037
+	fnvPrime64           = 1099511628211
 )
 
 var _ ratelimit.Limiter = (*Store)(nil)
 
 // Options configures an in-memory rate-limiter Store.
 type Options struct {
-	// Shards is the number of lock shards (default 64; non-powers of two are
-	// rounded up to the next power of two).
+	// Shards is the number of lock shards (default 64 when <= 0; non-powers of
+	// two are rounded up to the next power of two).
 	Shards int
 	// MaxKeys caps the total number of tracked keys across all shards.
-	// Values <= 0 mean unlimited.
+	// Zero defaults to 1,000,000; negative values mean unlimited.
 	MaxKeys int
 	// SweepInterval controls how often the background janitor removes expired
-	// entries. Values <= 0 disable the background janitor.
+	// entries. Zero defaults to 1m; negative values disable the background janitor.
 	SweepInterval time.Duration
 	// Clock supplies the current time (default clock.Real()).
 	Clock clock.Clock
@@ -52,8 +54,9 @@ type Store struct {
 	doneCh   chan struct{}
 }
 
-// New constructs an in-memory Store with the provided options. Callers must
-// call Close when done if SweepInterval > 0 to stop the background janitor.
+// New constructs an in-memory Store with the provided options. Callers should
+// call Close when done to stop the background janitor (enabled unless
+// SweepInterval < 0).
 func New(opts Options) *Store {
 	numShards := opts.Shards
 	if numShards <= 0 {
@@ -73,8 +76,16 @@ func New(opts Options) *Store {
 	}
 
 	var maxKeys int64
-	if opts.MaxKeys > 0 {
+	switch {
+	case opts.MaxKeys == 0:
+		maxKeys = defaultMaxKeys
+	case opts.MaxKeys > 0:
 		maxKeys = int64(opts.MaxKeys)
+	}
+
+	sweepInterval := opts.SweepInterval
+	if sweepInterval == 0 {
+		sweepInterval = defaultSweepInterval
 	}
 
 	s := &Store{
@@ -84,10 +95,10 @@ func New(opts Options) *Store {
 		clk:     clk,
 	}
 
-	if opts.SweepInterval > 0 {
+	if sweepInterval > 0 {
 		s.stopCh = make(chan struct{})
 		s.doneCh = make(chan struct{})
-		go s.runJanitor(opts.SweepInterval)
+		go s.runJanitor(sweepInterval)
 	}
 
 	return s

@@ -154,9 +154,9 @@ could never succeed, so it is an input error, not a denial.
 ### 5.1 In-memory (`ratelimit/memory`)
 ```go
 type Options struct {
-    Shards        int           // default 64, power of two
-    MaxKeys       int           // default 1_000_000 across all shards; 0 = unlimited
-    SweepInterval time.Duration // default 1m; 0 disables the background janitor
+    Shards        int           // default 64 (<= 0), rounded up to next power of two
+    MaxKeys       int           // default 1_000_000 across all shards (0); < 0 = unlimited
+    SweepInterval time.Duration // default 1m (0); < 0 disables the background janitor
     Clock         clock.Clock   // default clock.Real()
 }
 func New(opts Options) *Store         // implements ratelimit.Limiter

@@ -195,7 +195,7 @@ Expected decisions are exact (all durations in µs).
 - `TestMemorySweepRemovesExpired` — 10 keys, advance past TTL, `Sweep() == 10`, `Len() == 0`.
 - `TestMemoryMaxKeys` — `MaxKeys 2`: third new key → `ErrCapacity`; after expiry + new key → success (sweep on insert).
 - `TestMemoryCloseIsIdempotent` — `Close()` twice returns nil; `Allow` after close returns an error.
-**Edge cases:** `Shards` not a power of two → rounded up; `MaxKeys 0` = unlimited.
+**Edge cases:** `Shards` not a power of two → rounded up; zero `MaxKeys`/`SweepInterval` → defaults (`1_000_000` / `1m`); negative `MaxKeys` = unlimited; negative `SweepInterval` = janitor disabled.
 **Acceptance:** `go test -race ./ratelimit/...`
 **Done when:** tests pass; coverage of `ratelimit/...` ≥ 80 % (`make cover`).
 

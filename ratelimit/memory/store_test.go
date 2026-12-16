@@ -17,14 +17,14 @@ import (
 func TestMemoryConformance(t *testing.T) {
 	factory := func(t *testing.T, clk *clock.Fake) ratelimit.Limiter {
 		t.Helper()
-		return New(Options{Clock: clk})
+		return New(Options{Clock: clk, SweepInterval: -1})
 	}
 	ratelimittest.Run(t, factory, ratelimittest.Options{})
 }
 
 func TestMemoryConcurrentSingleKey(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	store := New(Options{Clock: clk})
+	store := New(Options{Clock: clk, SweepInterval: -1})
 	t.Cleanup(func() { _ = store.Close() })
 
 	lim := ratelimit.Limit{
@@ -65,7 +65,7 @@ func TestMemoryConcurrentSingleKey(t *testing.T) {
 
 func TestMemoryConcurrentManyKeys(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	store := New(Options{Clock: clk, Shards: 16})
+	store := New(Options{Clock: clk, Shards: 16, SweepInterval: -1})
 	t.Cleanup(func() { _ = store.Close() })
 
 	const numKeys = 64
@@ -113,7 +113,7 @@ func TestMemoryConcurrentManyKeys(t *testing.T) {
 
 func TestMemorySweepRemovesExpired(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	store := New(Options{Clock: clk})
+	store := New(Options{Clock: clk, SweepInterval: -1})
 	t.Cleanup(func() { _ = store.Close() })
 
 	lim := ratelimit.Limit{
@@ -147,7 +147,7 @@ func TestMemorySweepRemovesExpired(t *testing.T) {
 func TestMemoryMaxKeys(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	// Shards: 1 ensures all keys map to the same shard so sweep-on-insert sees them.
-	store := New(Options{Clock: clk, Shards: 1, MaxKeys: 2})
+	store := New(Options{Clock: clk, Shards: 1, MaxKeys: 2, SweepInterval: -1})
 	t.Cleanup(func() { _ = store.Close() })
 
 	lim := ratelimit.Limit{
@@ -197,13 +197,34 @@ func TestMemoryCloseIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestMemoryDefaultOptions(t *testing.T) {
+	s := New(Options{})
+	t.Cleanup(func() { _ = s.Close() })
+
+	if len(s.shards) != defaultShards {
+		t.Fatalf("default shards = %d, want %d", len(s.shards), defaultShards)
+	}
+	if s.maxKeys != defaultMaxKeys {
+		t.Fatalf("default maxKeys = %d, want %d", s.maxKeys, defaultMaxKeys)
+	}
+	if s.stopCh == nil {
+		t.Fatal("default SweepInterval should start background janitor")
+	}
+}
+
 func TestMemoryOptionsEdgeCases(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	store := New(Options{Clock: clk, Shards: 3, MaxKeys: 0})
+	store := New(Options{Clock: clk, Shards: 3, MaxKeys: -1, SweepInterval: -1})
 	t.Cleanup(func() { _ = store.Close() })
 
 	if len(store.shards) != 4 {
 		t.Fatalf("Shards(3) rounded to %d, want 4", len(store.shards))
+	}
+	if store.maxKeys != 0 {
+		t.Fatalf("MaxKeys(-1) = %d, want 0 (unlimited)", store.maxKeys)
+	}
+	if store.stopCh != nil {
+		t.Fatal("SweepInterval(-1) should disable background janitor")
 	}
 
 	// Context cancellation returns ErrBackend.
