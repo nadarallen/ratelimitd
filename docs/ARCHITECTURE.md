@@ -114,7 +114,7 @@ TTL        = ResetAfter (+1 ms), after which a missing key ≡ full bucket
 ```
 Notes:
 - Compute `tokens + float64(elapsed * r)` with separate product and sum roundings (no FMA fusion in Go) so IEEE-754 results match Redis Lua bit-for-bit.
-- After `ceil((target - tokens) / r)` for `RetryAfter` and `ResetAfter`, increment by 1 µs if `tokens + float64(wait * r) < target` so float rounding never leaves `RetryAfter` or `ResetAfter` 1 µs short.
+- After `ceil((target - tokens) / r)` for `RetryAfter` and `ResetAfter`, increment by 1 µs **while** `tokens + float64(wait * r) < target` (a loop, not a single check) so float rounding never leaves `RetryAfter` or `ResetAfter` 1 µs short.
 
 ### 4.2 GCRA — state `{tat int64}` (`algo.GCRA`)
 Generic Cell Rate Algorithm (virtual scheduling). Same observable behaviour as the token bucket with
@@ -144,7 +144,7 @@ else:                    denied; Remaining = Rate - count
                          k = count + cost - Rate          // entries that must expire first
                          RetryAfter = entries[k-1] + Period - now
 ResetAfter = (newest entry + Period - now), or 0 if empty
-TTL = Period (+1 ms)
+TTL = max(Period, ResetAfter) (+1 ms), so entries still in the future after a backwards clock step are never evicted early
 ```
 Memory is O(Rate) per key, hence `Rate <= MaxSlidingWindowRate`.
 
@@ -191,7 +191,7 @@ Key layout (one key per limited entity; every key has a TTL via `PEXPIRE`):
 | gcra | `{prefix}:v1:gcra:{lh}:{key}` | STRING | TAT in µs |
 | sliding_window_log | `{prefix}:v1:swl:{lh}:{key}` | ZSET | score = timestamp µs, member = `"{now}:{nonce}:{i}"` |
 
-`{lh}` is the first 8 hex chars of an FNV-64a hash of `(Rate, Period, Burst)`, so changing a policy's limit starts
+`{lh}` is the first 8 hex chars of an FNV-64a hash of `(Rate, Period_µs, EffectiveBurst())` (so `Burst 0` and `Burst == Rate` share state, exactly as in the memory backend), so changing a policy's limit starts
 fresh state (matching the memory backend; old keys simply expire). The `key` is the service's `{policy}:{client key}` (see §6). Scripts live in `ratelimit/redisstore/scripts/*.lua`,
 are embedded with `//go:embed`, receive `KEYS[1]` plus `ARGV = now_us, rate, period_us, burst, cost[, nonce]`,
 and return `{allowed, remaining, retry_after_us, reset_after_us}` as integers. The nonce (8 random bytes, hex) keeps
