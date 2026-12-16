@@ -249,7 +249,7 @@ round-trip exactly. Sliding log uses `ZREMRANGEBYSCORE key -inf (now-period)` in
 **Acceptance:** `go test -race ./ratelimit/redisstore/`
 **Done when:** tests pass; memory and Redis are proven equivalent.
 
-### - [ ] M2.4 Integration tests against real Redis (NFR-02)
+### - [x] M2.4 Integration tests against real Redis (NFR-02)
 **Files:** `ratelimit/redisstore/integration_test.go` (`//go:build integration`)
 **Tests (testcontainers, `redis:7.4-alpine`):**
 - `TestIntegrationConformance` — conformance suite against real Redis (real clock not needed: fake clock still supplies `now`; TTL-dependent scenarios use short periods and `Skip` the TTL scenario).
