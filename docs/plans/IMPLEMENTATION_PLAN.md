@@ -113,7 +113,7 @@ identical in the Lua port (M2.2) so float results match bit-for-bit. Assumes the
 **Acceptance:** `go test -race ./ratelimit/algo/ -run TokenBucket`
 **Done when:** tests pass.
 
-### - [ ] M1.3 GCRA algorithm (FR-03)
+### - [x] M1.3 GCRA algorithm (FR-03)
 **Files:** `ratelimit/algo/gcra.go`, `ratelimit/algo/gcra_test.go`
 **Signatures:**
 ```go
