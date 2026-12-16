@@ -90,7 +90,7 @@ func ParseAlgorithm(s string) (Algorithm, error)
 **Acceptance:** `go test -race ./ratelimit/`
 **Done when:** tests pass; every exported name has a doc comment.
 
-### - [ ] M1.2 Token bucket algorithm (FR-02)
+### - [x] M1.2 Token bucket algorithm (FR-02)
 **Files:** `ratelimit/algo/tokenbucket.go`, `ratelimit/algo/tokenbucket_test.go`, `ratelimit/algo/doc.go`
 **Signatures:**
 ```go
