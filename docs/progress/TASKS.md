@@ -6,14 +6,14 @@
   one milestone per delegation, in its own worktree. Claude verifies (`make check`, race tests, gofmt,
   privacy/secret scan, deps vs ADR 0001, owned paths), runs an independent QA review from M1 on, asks the
   user before fast-forwarding and pushing `main`.
-- **Last verified state:** `main` = planning docs only; no code yet.
-- **Next action:** M0 delegated to Antigravity; verify its branch when it reports.
-- **Blockers:** none.
+- **Last verified state:** M0 merged to `main` (module, tooling, `clock`); `make check` and race tests pass.
+- **Next action:** delegate M1 (core library) to Antigravity.
+- **Blockers:** none. Note: `buf` CLI not installed yet (needed for M4 `make proto`).
 
 ## Task board
 | Milestone | Status | Branch / notes |
 |---|---|---|
-| M0 Scaffold (M0.1–M0.2) | in progress | Antigravity worktree |
+| M0 Scaffold (M0.1–M0.2) | done | merged; verified by coordinator |
 | M1 Core library | todo | |
 | M2 Redis backend | todo | |
 | M3 Config, service, HTTP | todo | |
