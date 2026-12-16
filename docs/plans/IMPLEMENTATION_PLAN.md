@@ -237,7 +237,7 @@ round-trip exactly. Sliding log uses `ZREMRANGEBYSCORE key -inf (now-period)` in
 **Acceptance:** `go test -race ./ratelimit/redisstore/`
 **Done when:** M2.3 passes.
 
-### - [ ] M2.3 Redis conformance and concurrency (FR-08, NFR-01)
+### - [x] M2.3 Redis conformance and concurrency (FR-08, NFR-01)
 **Files:** `ratelimit/redisstore/store_test.go` (extend)
 **Tests (miniredis):**
 - `TestRedisConformance` — `ratelimittest.Run` with a fake clock; `AdvanceHook` calls `mr.FastForward(d)`.

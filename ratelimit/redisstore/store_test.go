@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/nadarallen/ratelimitd/clock"
 	"github.com/nadarallen/ratelimitd/ratelimit"
+	"github.com/nadarallen/ratelimitd/ratelimit/memory"
+	"github.com/nadarallen/ratelimitd/ratelimit/ratelimittest"
 )
 
 func newTestClient(t *testing.T, addr string) *redis.Client {
@@ -227,11 +230,12 @@ func TestTimeout(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = rdb.Close() })
 
-	store, err := New(Options{Client: rdb, Timeout: 20 * time.Millisecond})
+	store, err := New(Options{Client: rdb, Timeout: 500 * time.Millisecond})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	store.timeout = 20 * time.Millisecond
 
 	stall.Store(true)
 
@@ -245,5 +249,379 @@ func TestTimeout(t *testing.T) {
 	}
 	if elapsed > 200*time.Millisecond {
 		t.Fatalf("Allow() took %s, want <= 200ms", elapsed)
+	}
+}
+
+func TestRedisConformance(t *testing.T) {
+	var currentMR *miniredis.Miniredis
+	factory := func(t *testing.T, clk *clock.Fake) ratelimit.Limiter {
+		t.Helper()
+		mr := miniredis.RunT(t)
+		currentMR = mr
+		rdb := newTestClient(t, mr.Addr())
+		store, err := New(Options{Client: rdb, Clock: clk})
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		return store
+	}
+	opts := ratelimittest.Options{
+		AdvanceHook: func(d time.Duration) {
+			currentMR.FastForward(d)
+		},
+	}
+	ratelimittest.Run(t, factory, opts)
+}
+
+func TestRedisMatchesMemory(t *testing.T) {
+	limits := []struct {
+		name  string
+		limit ratelimit.Limit
+	}{
+		{
+			name:  "token_bucket",
+			limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 7, Period: 100 * time.Millisecond, Burst: 5},
+		},
+		{
+			name:  "gcra",
+			limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 7, Period: 100 * time.Millisecond, Burst: 5},
+		},
+		{
+			name:  "sliding_window_log",
+			limit: ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 7, Period: 100 * time.Millisecond},
+		},
+	}
+
+	for _, tc := range limits {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			mr := miniredis.RunT(t)
+			rdb := newTestClient(t, mr.Addr())
+			redisStore, err := New(Options{Client: rdb, Clock: clk})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			t.Cleanup(func() { _ = redisStore.Close() })
+
+			memStore := memory.New(memory.Options{Clock: clk, SweepInterval: -1})
+			t.Cleanup(func() { _ = memStore.Close() })
+
+			rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // fixed seed for deterministic equivalence
+			ctx := context.Background()
+			capLimit := tc.limit.Capacity()
+
+			for step := range 500 {
+				var adv time.Duration
+				switch rng.IntN(10) {
+				case 0, 1:
+					// Same-instant burst.
+					adv = 0
+				case 2:
+					// Sub-millisecond microsecond step.
+					adv = time.Duration(rng.Int64N(999)+1) * time.Microsecond
+				case 3:
+					// Long idle past TTL so expiry parity is also checked.
+					adv = 200 * time.Millisecond
+				default:
+					adv = time.Duration(rng.Int64N(30_000)+1) * time.Microsecond
+				}
+				if adv > 0 {
+					clk.Advance(adv)
+					mr.FastForward(adv)
+				}
+
+				cost := rng.Int64N(capLimit) + 1
+				memDec, err := memStore.Allow(ctx, "user:1", tc.limit, cost)
+				if err != nil {
+					t.Fatalf("step %d memory Allow() error = %v", step, err)
+				}
+				redDec, err := redisStore.Allow(ctx, "user:1", tc.limit, cost)
+				if err != nil {
+					t.Fatalf("step %d redis Allow() error = %v", step, err)
+				}
+				if redDec != memDec {
+					t.Fatalf("step %d (adv=%s, cost=%d): redis=%+v != memory=%+v", step, adv, cost, redDec, memDec)
+				}
+			}
+		})
+	}
+}
+
+func TestRedisConcurrentSingleKey(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	mr := miniredis.RunT(t)
+	rdb := newTestClient(t, mr.Addr())
+
+	store, err := New(Options{Client: rdb, Clock: clk, Timeout: time.Second})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	lim := ratelimit.Limit{
+		Algorithm: ratelimit.GCRA,
+		Rate:      50,
+		Period:    time.Second,
+		Burst:     50,
+	}
+
+	const goroutines = 200
+	var allowed atomic.Int64
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+
+	for range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			dec, err := store.Allow(context.Background(), "shared-key", lim, 1)
+			if err != nil {
+				t.Errorf("Allow() unexpected error: %v", err)
+				return
+			}
+			if dec.Allowed {
+				allowed.Add(1)
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+
+	if got := allowed.Load(); got != 50 {
+		t.Fatalf("allowed = %d, want 50", got)
+	}
+}
+
+func TestRedisKeysHaveTTL(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	mr := miniredis.RunT(t)
+	rdb := newTestClient(t, mr.Addr())
+
+	store, err := New(Options{Client: rdb, Clock: clk})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	limits := []struct {
+		name  string
+		limit ratelimit.Limit
+	}{
+		{name: "token_bucket", limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 10, Period: time.Second, Burst: 2}},
+		{name: "gcra", limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 10, Period: time.Second, Burst: 2}},
+		{name: "sliding_window_log", limit: ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 2, Period: time.Second}},
+	}
+
+	for _, tc := range limits {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := store.Allow(context.Background(), "ttl-key", tc.limit, 1); err != nil {
+				t.Fatalf("Allow() error = %v", err)
+			}
+			redisKey, _, err := store.targetFor(tc.limit, "ttl-key")
+			if err != nil {
+				t.Fatalf("targetFor() error = %v", err)
+			}
+			if !mr.Exists(redisKey) {
+				t.Fatalf("key %q missing immediately after Allow()", redisKey)
+			}
+			if ttl := mr.TTL(redisKey); ttl <= 0 {
+				t.Fatalf("TTL(%q) = %s, want > 0", redisKey, ttl)
+			}
+		})
+	}
+}
+
+func TestRedisExpiredKeyRemoved(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	mr := miniredis.RunT(t)
+	rdb := newTestClient(t, mr.Addr())
+
+	store, err := New(Options{Client: rdb, Clock: clk})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	limits := []struct {
+		name  string
+		limit ratelimit.Limit
+	}{
+		{name: "token_bucket", limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 10, Period: time.Second, Burst: 2}},
+		{name: "gcra", limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 10, Period: time.Second, Burst: 2}},
+		{name: "sliding_window_log", limit: ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 2, Period: time.Second}},
+	}
+
+	for _, tc := range limits {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := store.Allow(context.Background(), "exp-key", tc.limit, 1); err != nil {
+				t.Fatalf("Allow() error = %v", err)
+			}
+			redisKey, _, err := store.targetFor(tc.limit, "exp-key")
+			if err != nil {
+				t.Fatalf("targetFor() error = %v", err)
+			}
+			if !mr.Exists(redisKey) {
+				t.Fatalf("expected key %q to exist before expiry", redisKey)
+			}
+
+			ttl := mr.TTL(redisKey)
+			clk.Advance(ttl + 50*time.Millisecond)
+			mr.FastForward(ttl + 50*time.Millisecond)
+
+			if mr.Exists(redisKey) {
+				t.Fatalf("expected key %q to be absent after advancing past TTL (%s)", redisKey, ttl)
+			}
+		})
+	}
+}
+
+func TestRedisSlidingLogMembersUnique(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	mr := miniredis.RunT(t)
+	rdb1 := newTestClient(t, mr.Addr())
+	rdb2 := newTestClient(t, mr.Addr())
+
+	store1, err := New(Options{Client: rdb1, Clock: clk})
+	if err != nil {
+		t.Fatalf("New(store1) error = %v", err)
+	}
+	t.Cleanup(func() { _ = store1.Close() })
+
+	store2, err := New(Options{Client: rdb2, Clock: clk})
+	if err != nil {
+		t.Fatalf("New(store2) error = %v", err)
+	}
+	t.Cleanup(func() { _ = store2.Close() })
+
+	lim := ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 5, Period: time.Second}
+	ctx := context.Background()
+
+	dec1, err := store1.Allow(ctx, "shared", lim, 1)
+	if err != nil || !dec1.Allowed {
+		t.Fatalf("store1 Allow() = (%+v, %v), want allowed", dec1, err)
+	}
+	dec2, err := store2.Allow(ctx, "shared", lim, 1)
+	if err != nil || !dec2.Allowed {
+		t.Fatalf("store2 Allow() = (%+v, %v), want allowed", dec2, err)
+	}
+
+	redisKey, _, err := store1.targetFor(lim, "shared")
+	if err != nil {
+		t.Fatalf("targetFor() error = %v", err)
+	}
+	card, err := rdb1.ZCard(ctx, redisKey).Result()
+	if err != nil {
+		t.Fatalf("ZCard() error = %v", err)
+	}
+	if card != 2 {
+		t.Fatalf("ZCARD(%q) = %d, want 2 distinct members", redisKey, card)
+	}
+
+	// Same store at the exact same timestamp must also add distinct members.
+	dec3, err := store1.Allow(ctx, "shared", lim, 1)
+	if err != nil || !dec3.Allowed {
+		t.Fatalf("store1 second Allow() = (%+v, %v), want allowed", dec3, err)
+	}
+	card, err = rdb1.ZCard(ctx, redisKey).Result()
+	if err != nil {
+		t.Fatalf("ZCard() error = %v", err)
+	}
+	if card != 3 {
+		t.Fatalf("ZCARD(%q) = %d, want 3 distinct members", redisKey, card)
+	}
+}
+
+func TestCloseDoesNotCloseClientAndRejectsAllow(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := newTestClient(t, mr.Addr())
+
+	store, err := New(Options{Client: rdb})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("first Close() error = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("second Close() error = %v", err)
+	}
+
+	// Caller's client must remain usable.
+	if err := rdb.Ping(context.Background()).Err(); err != nil {
+		t.Fatalf("client Ping() after store.Close() error = %v", err)
+	}
+
+	lim := ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 10, Period: time.Second}
+	if _, err := store.Allow(context.Background(), "k1", lim, 1); !errors.Is(err, ratelimit.ErrBackend) {
+		t.Fatalf("Allow() after Close() error = %v, want ErrBackend", err)
+	}
+	if err := store.Ping(context.Background()); !errors.Is(err, ratelimit.ErrBackend) {
+		t.Fatalf("Ping() after Close() error = %v, want ErrBackend", err)
+	}
+}
+
+func TestRedisEdgeCasesAndBackwardsSkew(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	mr := miniredis.RunT(t)
+	rdb := newTestClient(t, mr.Addr())
+
+	store, err := New(Options{Client: rdb, Clock: clk})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	mem := memory.New(memory.Options{Clock: clk, SweepInterval: -1})
+	t.Cleanup(func() { _ = mem.Close() })
+
+	// Canceled context returns ErrBackend.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	lim := ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 10, Period: time.Second, Burst: 5}
+	if _, err := store.Allow(cctx, "k1", lim, 1); !errors.Is(err, ratelimit.ErrBackend) {
+		t.Fatalf("Allow() with canceled context error = %v, want ErrBackend", err)
+	}
+
+	// Nil context is accepted.
+	//nolint:staticcheck // intentionally testing nil context handling
+	if _, err := store.Allow(nil, "nil-ctx", lim, 1); err != nil {
+		t.Fatalf("Allow(nil, ...) unexpected error: %v", err)
+	}
+
+	// Large SlidingWindow cost exercises batched ZADD (> 500 entries).
+	swlLarge := ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 1500, Period: time.Second}
+	dec, err := store.Allow(context.Background(), "bulk", swlLarge, 1200)
+	if err != nil || !dec.Allowed || dec.Remaining != 300 {
+		t.Fatalf("large SWL Allow() = (%+v, %v), want allowed with remaining 300", dec, err)
+	}
+
+	// Backwards clock skew matches memory store for TB and SlidingWindow.
+	for _, alg := range []ratelimit.Limit{
+		{Algorithm: ratelimit.TokenBucket, Rate: 10, Period: time.Second, Burst: 5},
+		{Algorithm: ratelimit.SlidingWindow, Rate: 5, Period: time.Second},
+	} {
+		ctx := context.Background()
+		key := "skew-" + string(alg.Algorithm)
+		d1, _ := store.Allow(ctx, key, alg, 3)
+		m1, _ := mem.Allow(ctx, key, alg, 3)
+		if d1 != m1 {
+			t.Fatalf("%s step 1 mismatch: redis=%+v mem=%+v", alg.Algorithm, d1, m1)
+		}
+
+		clk.Set(clk.Now().Add(-300 * time.Millisecond))
+		d2, _ := store.Allow(ctx, key, alg, 2)
+		m2, _ := mem.Allow(ctx, key, alg, 2)
+		if d2 != m2 {
+			t.Fatalf("%s backwards step mismatch: redis=%+v mem=%+v", alg.Algorithm, d2, m2)
+		}
+
+		clk.Advance(300 * time.Millisecond)
+		d3, _ := store.Allow(ctx, key, alg, 1)
+		m3, _ := mem.Allow(ctx, key, alg, 1)
+		if d3 != m3 {
+			t.Fatalf("%s recovery step mismatch: redis=%+v mem=%+v", alg.Algorithm, d3, m3)
+		}
 	}
 }
