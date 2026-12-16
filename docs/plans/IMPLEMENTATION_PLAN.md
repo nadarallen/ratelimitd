@@ -133,7 +133,7 @@ func GCRA(state *GCRAState, nowUs int64, l ratelimit.Limit, cost int64) (GCRASta
 **Acceptance:** `go test -race ./ratelimit/algo/ -run GCRA`
 **Done when:** tests pass, including the equivalence property.
 
-### - [ ] M1.4 Sliding-window log algorithm (FR-04)
+### - [x] M1.4 Sliding-window log algorithm (FR-04)
 **Files:** `ratelimit/algo/slidinglog.go`, `ratelimit/algo/slidinglog_test.go`
 **Signatures:**
 ```go
