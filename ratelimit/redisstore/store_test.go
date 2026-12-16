@@ -347,6 +347,54 @@ func TestRedisMatchesMemory(t *testing.T) {
 	}
 }
 
+func TestRedisMatchesMemoryExtremeLimits(t *testing.T) {
+	limits := []struct {
+		name  string
+		limit ratelimit.Limit
+	}{
+		{
+			name:  "gcra_max_period_burst_142",
+			limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 1, Period: ratelimit.MaxPeriod, Burst: 142},
+		},
+		{
+			name:  "gcra_1ms_max_burst",
+			limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 1000, Period: time.Millisecond, Burst: ratelimit.MaxResetMicros},
+		},
+	}
+
+	for _, tc := range limits {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			mr := miniredis.RunT(t)
+			rdb := newTestClient(t, mr.Addr())
+			redisStore, err := New(Options{Client: rdb, Clock: clk})
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			t.Cleanup(func() { _ = redisStore.Close() })
+
+			memStore := memory.New(memory.Options{Clock: clk, SweepInterval: -1})
+			t.Cleanup(func() { _ = memStore.Close() })
+
+			ctx := context.Background()
+			cost := tc.limit.EffectiveBurst()
+			for i := range 2 {
+				memDec, err := memStore.Allow(ctx, "extreme", tc.limit, cost)
+				if err != nil {
+					t.Fatalf("call %d memory Allow() error = %v", i, err)
+				}
+				redDec, err := redisStore.Allow(ctx, "extreme", tc.limit, cost)
+				if err != nil {
+					t.Fatalf("call %d redis Allow() error = %v", i, err)
+				}
+				if redDec != memDec {
+					t.Fatalf("call %d: redis=%+v != memory=%+v", i, redDec, memDec)
+				}
+			}
+		})
+	}
+}
+
 func TestRedisConcurrentSingleKey(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	mr := miniredis.RunT(t)

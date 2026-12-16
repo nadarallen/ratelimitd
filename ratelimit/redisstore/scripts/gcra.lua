@@ -25,9 +25,8 @@ end
 
 local increment = t * cost
 local burst_offset = t * burst
-local new_tat = tat + increment
-local allow_at = new_tat - burst_offset
-local diff = now_us - allow_at
+-- Subtract before adding so denied requests never exceed now_us + 2*B*T > 2^53.
+local diff = (now_us - tat) + (burst_offset - increment)
 
 local allowed = 0
 local out_tat = tat
@@ -36,6 +35,7 @@ local retry_after_us = 0
 local reset_after_us = 0
 
 if diff >= 0 then
+    local new_tat = tat + increment
     allowed = 1
     out_tat = new_tat
     remaining = math.floor(diff / t)
@@ -43,7 +43,7 @@ if diff >= 0 then
 else
     allowed = 0
     out_tat = tat
-    local avail = now_us - (tat - burst_offset)
+    local avail = (now_us - tat) + burst_offset
     if avail < 0 then
         avail = 0
     end
