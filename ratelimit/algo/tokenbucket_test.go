@@ -182,3 +182,23 @@ func TestTokenBucketResetAfterAndTTL(t *testing.T) {
 		t.Fatalf("ttlUs = %d, want >= %d", ttlUs, dec.ResetAfter.Microseconds())
 	}
 }
+
+func TestTokenBucketMaxValidResetAfterDoesNotOverflow(t *testing.T) {
+	lim := ratelimit.Limit{
+		Algorithm: ratelimit.TokenBucket,
+		Rate:      1,
+		Period:    ratelimit.MaxPeriod,
+		Burst:     142,
+	}
+	if err := lim.Validate(); err != nil {
+		t.Fatalf("Validate() unexpected error: %v", err)
+	}
+
+	_, dec, _ := TokenBucket(nil, 1_000_000, lim, 142)
+	if !dec.Allowed {
+		t.Fatal("expected full burst drain to be allowed")
+	}
+	if dec.ResetAfter <= 0 {
+		t.Fatalf("ResetAfter = %s, want > 0 (must not overflow)", dec.ResetAfter)
+	}
+}

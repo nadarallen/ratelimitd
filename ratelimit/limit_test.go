@@ -78,8 +78,22 @@ func TestLimitValidate(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:  "valid max period burst 142",
+			limit: Limit{Algorithm: GCRA, Rate: 1, Period: MaxPeriod, Burst: 142},
+		},
+		{
 			name:    "overflowing burst and interval",
 			limit:   Limit{Algorithm: GCRA, Rate: 1, Period: MaxPeriod, Burst: 1_000_000},
+			wantErr: true,
+		},
+		{
+			name:    "gcra max period burst 300 overflows duration",
+			limit:   Limit{Algorithm: GCRA, Rate: 1, Period: MaxPeriod, Burst: 300},
+			wantErr: true,
+		},
+		{
+			name:    "token bucket huge burst breaks float precision",
+			limit:   Limit{Algorithm: TokenBucket, Rate: 1_000_000_000, Period: time.Millisecond, Burst: 1 << 60},
 			wantErr: true,
 		},
 	}

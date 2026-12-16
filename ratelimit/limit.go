@@ -2,7 +2,6 @@ package ratelimit
 
 import (
 	"fmt"
-	"math"
 	"time"
 )
 
@@ -28,6 +27,11 @@ const MaxSlidingWindowRate = 10_000
 // MaxPeriod is the maximum allowed Period for a Limit (365 days), preventing
 // integer overflow in microsecond interval calculations.
 const MaxPeriod = 365 * 24 * time.Hour
+
+// MaxResetMicros is the maximum allowed EffectiveBurst * EmissionInterval in
+// microseconds (2^52 µs ≈ 142 years). Bounding B*T here prevents time.Duration
+// nanosecond overflow and keeps IEEE-754 / Lua 5.1 doubles integer-exact.
+const MaxResetMicros = 1 << 52
 
 // Limit defines a rate-limit policy: at most Rate units per Period, with up to
 // Burst units permitted at once.
@@ -80,9 +84,11 @@ func (l Limit) Validate() error {
 
 	switch l.Algorithm {
 	case TokenBucket, GCRA:
-		// Guard against int64 overflow when computing T*B and newTat = tat + T*cost.
-		if l.EffectiveBurst() > math.MaxInt64/2/l.EmissionInterval() {
-			return fmt.Errorf("%w: burst %d overflows interval calculation", ErrInvalidLimit, l.EffectiveBurst())
+		// Bound B*T <= 2^52 µs so nanosecond durations never overflow int64 and
+		// float64/Lua 5.1 doubles remain integer-exact.
+		t := l.EmissionInterval()
+		if l.EffectiveBurst() > MaxResetMicros/t {
+			return fmt.Errorf("%w: burst %d * interval %dµs exceeds max %dµs", ErrInvalidLimit, l.EffectiveBurst(), t, MaxResetMicros)
 		}
 	case SlidingWindow:
 		if l.Burst != 0 && l.Burst != l.Rate {

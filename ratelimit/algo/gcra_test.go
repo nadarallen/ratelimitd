@@ -132,6 +132,26 @@ func TestGCRAResetAfter(t *testing.T) {
 	}
 }
 
+func TestGCRAMaxValidResetAfterDoesNotOverflow(t *testing.T) {
+	lim := ratelimit.Limit{
+		Algorithm: ratelimit.GCRA,
+		Rate:      1,
+		Period:    ratelimit.MaxPeriod,
+		Burst:     142,
+	}
+	if err := lim.Validate(); err != nil {
+		t.Fatalf("Validate() unexpected error: %v", err)
+	}
+
+	_, dec, _ := GCRA(nil, 1_000_000, lim, 142)
+	if !dec.Allowed {
+		t.Fatal("expected full burst drain to be allowed")
+	}
+	if dec.ResetAfter <= 0 {
+		t.Fatalf("ResetAfter = %s, want > 0 (must not overflow)", dec.ResetAfter)
+	}
+}
+
 func TestGCRAClockGoesBackwards(t *testing.T) {
 	lim := ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 10, Period: time.Second, Burst: 5}
 	now := int64(1_000_000)

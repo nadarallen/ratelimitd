@@ -86,7 +86,7 @@ func ParseAlgorithm(s string) (Algorithm, error)
 - `TestValidateCost` — 0, -1, capacity+1 fail with `ErrInvalidCost`; 1 and capacity pass.
 - `TestValidateKey` — "", 257-byte key fail; 1-byte and 256-byte keys pass.
 - `TestParseAlgorithm` — the three names round-trip; "fixed_window" errors.
-**Edge cases:** integer overflow is impossible within validated ranges (document max `Period` = 365 days).
+**Edge cases:** integer overflow and float precision loss are impossible within validated ranges (document max `Period` = 365 days and `EffectiveBurst * T <= 2^52 µs`).
 **Acceptance:** `go test -race ./ratelimit/`
 **Done when:** tests pass; every exported name has a doc comment.
 

@@ -55,11 +55,11 @@ const (
 type Limit struct {
     Algorithm Algorithm
     Rate      int64         // > 0
-    Period    time.Duration // >= 1ms
+    Period    time.Duration // 1ms <= Period <= MaxPeriod
     Burst     int64         // 0 means Burst = Rate. Ignored (must be 0 or == Rate) for SlidingWindow.
 }
 
-func (l Limit) Validate() error        // returns ErrInvalidLimit (wrapped with detail)
+func (l Limit) Validate() error        // returns ErrInvalidLimit; enforces B*T <= MaxResetMicros for TB/GCRA
 func (l Limit) EffectiveBurst() int64  // Burst, or Rate if Burst == 0
 
 type Decision struct {
@@ -87,6 +87,8 @@ var (
 
 const MaxKeyLen = 256
 const MaxSlidingWindowRate = 10_000
+const MaxPeriod = 365 * 24 * time.Hour
+const MaxResetMicros = 1 << 52 // ~142 years; keeps Duration ns and IEEE-754/Lua doubles exact
 ```
 
 ## 4. Algorithms
@@ -94,7 +96,7 @@ const MaxSlidingWindowRate = 10_000
 All times are **integer microseconds** (`now = clock.Now().UnixMicro()`), in Go and Lua alike, so both backends
 round identically. Durations in `Decision` are microsecond-exact; tests compare them exactly.
 
-Let `B = EffectiveBurst()`, `T = Period / Rate` in µs (integer division, minimum 1).
+Let `B = EffectiveBurst()`, `T = Period / Rate` in µs (integer division, minimum 1). `Validate()` enforces `Period <= MaxPeriod` (365 days) and `B * T <= MaxResetMicros` (2^52 µs) so nanosecond `Decision` durations cannot overflow `int64` and IEEE-754 / Lua 5.1 doubles remain exact.
 
 ### 4.1 Token bucket — state `{tokens float64, last int64}` (`algo.TokenBucket`)
 ```
