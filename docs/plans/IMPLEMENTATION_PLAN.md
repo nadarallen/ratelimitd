@@ -67,7 +67,7 @@ func (f *Fake) Set(t time.Time)
 
 ## M1 — Core library (11 h)
 
-### - [ ] M1.1 Public types and validation (FR-01, FR-05)
+### - [x] M1.1 Public types and validation (FR-01, FR-05)
 **Files:** `ratelimit/doc.go`, `ratelimit/limit.go`, `ratelimit/decision.go`, `ratelimit/errors.go`, `ratelimit/limiter.go`, `ratelimit/limit_test.go`
 **Signatures:** exactly as ARCHITECTURE §3, plus
 ```go

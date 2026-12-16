@@ -1,0 +1,137 @@
+package ratelimit
+
+import (
+	"fmt"
+	"math"
+	"time"
+)
+
+// Algorithm identifies a rate-limiting algorithm.
+type Algorithm string
+
+const (
+	// TokenBucket implements a continuous-refill token bucket.
+	TokenBucket Algorithm = "token_bucket"
+	// GCRA implements the Generic Cell Rate Algorithm.
+	GCRA Algorithm = "gcra"
+	// SlidingWindow implements an exact sliding-window timestamp log.
+	SlidingWindow Algorithm = "sliding_window_log"
+)
+
+// MaxKeyLen is the maximum allowed byte length for a rate-limit key.
+const MaxKeyLen = 256
+
+// MaxSlidingWindowRate is the maximum allowed Rate for SlidingWindow because
+// memory usage is O(Rate) per key.
+const MaxSlidingWindowRate = 10_000
+
+// MaxPeriod is the maximum allowed Period for a Limit (365 days), preventing
+// integer overflow in microsecond interval calculations.
+const MaxPeriod = 365 * 24 * time.Hour
+
+// Limit defines a rate-limit policy: at most Rate units per Period, with up to
+// Burst units permitted at once.
+type Limit struct {
+	Algorithm Algorithm
+	Rate      int64
+	Period    time.Duration
+	Burst     int64
+}
+
+// ParseAlgorithm parses an algorithm name into an Algorithm value.
+func ParseAlgorithm(s string) (Algorithm, error) {
+	switch Algorithm(s) {
+	case TokenBucket:
+		return TokenBucket, nil
+	case GCRA:
+		return GCRA, nil
+	case SlidingWindow:
+		return SlidingWindow, nil
+	default:
+		return "", fmt.Errorf("%w: unknown algorithm %q", ErrInvalidLimit, s)
+	}
+}
+
+// ValidateKey checks that key is non-empty and at most MaxKeyLen bytes.
+func ValidateKey(key string) error {
+	if key == "" {
+		return fmt.Errorf("%w: key must not be empty", ErrInvalidKey)
+	}
+	if len(key) > MaxKeyLen {
+		return fmt.Errorf("%w: key length %d exceeds max %d", ErrInvalidKey, len(key), MaxKeyLen)
+	}
+	return nil
+}
+
+// Validate checks that all fields of l are within valid bounds.
+func (l Limit) Validate() error {
+	if l.Rate <= 0 {
+		return fmt.Errorf("%w: rate %d must be > 0", ErrInvalidLimit, l.Rate)
+	}
+	if l.Period < time.Millisecond {
+		return fmt.Errorf("%w: period %s must be >= 1ms", ErrInvalidLimit, l.Period)
+	}
+	if l.Period > MaxPeriod {
+		return fmt.Errorf("%w: period %s exceeds max %s", ErrInvalidLimit, l.Period, MaxPeriod)
+	}
+	if l.Burst < 0 {
+		return fmt.Errorf("%w: burst %d must be >= 0", ErrInvalidLimit, l.Burst)
+	}
+
+	switch l.Algorithm {
+	case TokenBucket, GCRA:
+		// Guard against int64 overflow when computing T*B and newTat = tat + T*cost.
+		if l.EffectiveBurst() > math.MaxInt64/2/l.EmissionInterval() {
+			return fmt.Errorf("%w: burst %d overflows interval calculation", ErrInvalidLimit, l.EffectiveBurst())
+		}
+	case SlidingWindow:
+		if l.Burst != 0 && l.Burst != l.Rate {
+			return fmt.Errorf("%w: sliding_window_log burst (%d) must be 0 or equal rate (%d)", ErrInvalidLimit, l.Burst, l.Rate)
+		}
+		if l.Rate > MaxSlidingWindowRate {
+			return fmt.Errorf("%w: sliding_window_log rate %d exceeds max %d", ErrInvalidLimit, l.Rate, MaxSlidingWindowRate)
+		}
+	default:
+		return fmt.Errorf("%w: unknown algorithm %q", ErrInvalidLimit, l.Algorithm)
+	}
+	return nil
+}
+
+// EffectiveBurst returns Burst if positive, or Rate when Burst is 0.
+func (l Limit) EffectiveBurst() int64 {
+	if l.Burst == 0 {
+		return l.Rate
+	}
+	return l.Burst
+}
+
+// Capacity returns the maximum burst/request capacity of the limit:
+// EffectiveBurst for TokenBucket and GCRA, or Rate for SlidingWindow.
+func (l Limit) Capacity() int64 {
+	if l.Algorithm == SlidingWindow {
+		return l.Rate
+	}
+	return l.EffectiveBurst()
+}
+
+// EmissionInterval returns the emission interval T in microseconds
+// (Period.Microseconds() / Rate), with a minimum of 1.
+func (l Limit) EmissionInterval() int64 {
+	if l.Rate <= 0 {
+		return 1
+	}
+	t := l.Period.Microseconds() / l.Rate
+	if t < 1 {
+		return 1
+	}
+	return t
+}
+
+// ValidateCost checks that cost is between 1 and the limit's Capacity inclusive.
+func (l Limit) ValidateCost(cost int64) error {
+	capacity := l.Capacity()
+	if cost < 1 || cost > capacity {
+		return fmt.Errorf("%w: cost %d must be in [1, %d]", ErrInvalidCost, cost, capacity)
+	}
+	return nil
+}
