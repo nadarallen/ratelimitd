@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"encoding/binary"
 	"fmt"
 	"time"
 )
@@ -140,4 +141,24 @@ func (l Limit) ValidateCost(cost int64) error {
 		return fmt.Errorf("%w: cost %d must be in [1, %d]", ErrInvalidCost, cost, capacity)
 	}
 	return nil
+}
+
+// LimitHash returns an FNV-64a hash of (Rate, Period_µs, EffectiveBurst()).
+// Both memory and Redis backends use it so Burst 0 and Burst == Rate share state
+// while policy changes start fresh state.
+func LimitHash(l Limit) uint64 {
+	const (
+		fnvOffset64 = 14695981039346656037
+		fnvPrime64  = 1099511628211
+	)
+	var buf [24]byte
+	binary.LittleEndian.PutUint64(buf[0:8], uint64(l.Rate))                   //nolint:gosec // validated Rate > 0
+	binary.LittleEndian.PutUint64(buf[8:16], uint64(l.Period.Microseconds())) //nolint:gosec // validated Period >= 1ms
+	binary.LittleEndian.PutUint64(buf[16:24], uint64(l.EffectiveBurst()))     //nolint:gosec // validated burst > 0
+	h := uint64(fnvOffset64)
+	for _, b := range buf {
+		h ^= uint64(b)
+		h *= fnvPrime64
+	}
+	return h
 }

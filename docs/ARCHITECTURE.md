@@ -115,6 +115,7 @@ TTL        = ResetAfter (+1 ms), after which a missing key ≡ full bucket
 Notes:
 - Compute `tokens + float64(elapsed * r)` with separate product and sum roundings (no FMA fusion in Go) so IEEE-754 results match Redis Lua bit-for-bit.
 - After `ceil((target - tokens) / r)` for `RetryAfter` and `ResetAfter`, increment by 1 µs **while** `tokens + float64(wait * r) < target` (a loop, not a single check) so float rounding never leaves `RetryAfter` or `ResetAfter` 1 µs short.
+- Backwards clock step (`now < last`): `last` stays at `max(last, now)` and `elapsed` is 0, so no tokens are double-credited; `RetryAfter`, `ResetAfter`, and `TTL` are measured from `last` (not `now`), so a retry at `now + RetryAfter` while the clock remains behind `last` stays denied until `last + RetryAfter`.
 
 ### 4.2 GCRA — state `{tat int64}` (`algo.GCRA`)
 Generic Cell Rate Algorithm (virtual scheduling). Same observable behaviour as the token bucket with

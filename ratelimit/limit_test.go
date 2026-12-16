@@ -289,3 +289,21 @@ func TestParseAlgorithm(t *testing.T) {
 		t.Fatalf("ParseAlgorithm(\"fixed_window\") error = %v, want ErrInvalidLimit", err)
 	}
 }
+
+func TestLimitHash(t *testing.T) {
+	a := Limit{Algorithm: GCRA, Rate: 10, Period: time.Second}
+	b := a
+	b.Burst = 10 // same effective burst as Burst 0
+	if LimitHash(a) != LimitHash(b) {
+		t.Fatal("Burst 0 and Burst == Rate must hash identically")
+	}
+	b.Burst = 11
+	if LimitHash(a) == LimitHash(b) {
+		t.Fatal("different effective burst must hash differently")
+	}
+	c := a
+	c.Period = 2 * time.Second
+	if LimitHash(a) == LimitHash(c) {
+		t.Fatal("different period must hash differently")
+	}
+}

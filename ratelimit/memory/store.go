@@ -4,7 +4,6 @@ package memory
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -139,7 +138,7 @@ func (s *Store) Allow(ctx context.Context, key string, limit ratelimit.Limit, co
 	}
 
 	nowUs := s.clk.Now().UnixMicro()
-	lh := hashLimit(limit)
+	lh := ratelimit.LimitHash(limit)
 	sh := s.shards[fnv64aString(key)&s.mask]
 
 	sh.mu.Lock()
@@ -275,19 +274,6 @@ func fnv64aString(s string) uint64 {
 	h := uint64(fnvOffset64)
 	for i := range len(s) {
 		h ^= uint64(s[i])
-		h *= fnvPrime64
-	}
-	return h
-}
-
-func hashLimit(l ratelimit.Limit) uint64 {
-	var buf [24]byte
-	binary.LittleEndian.PutUint64(buf[0:8], uint64(l.Rate))                   //nolint:gosec // validated Rate > 0
-	binary.LittleEndian.PutUint64(buf[8:16], uint64(l.Period.Microseconds())) //nolint:gosec // validated Period >= 1ms
-	binary.LittleEndian.PutUint64(buf[16:24], uint64(l.EffectiveBurst()))     //nolint:gosec // validated burst > 0
-	h := uint64(fnvOffset64)
-	for _, b := range buf {
-		h ^= uint64(b)
 		h *= fnvPrime64
 	}
 	return h

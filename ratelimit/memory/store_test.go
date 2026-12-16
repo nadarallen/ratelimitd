@@ -246,11 +246,11 @@ func TestHashLimitUsesEffectiveBurst(t *testing.T) {
 	a := ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 10, Period: time.Second}
 	b := a
 	b.Burst = 10 // same effective limit as Burst 0
-	if hashLimit(a) != hashLimit(b) {
+	if ratelimit.LimitHash(a) != ratelimit.LimitHash(b) {
 		t.Fatal("Burst 0 and Burst == Rate must hash identically")
 	}
 	b.Burst = 11
-	if hashLimit(a) == hashLimit(b) {
+	if ratelimit.LimitHash(a) == ratelimit.LimitHash(b) {
 		t.Fatal("different effective burst must hash differently")
 	}
 }

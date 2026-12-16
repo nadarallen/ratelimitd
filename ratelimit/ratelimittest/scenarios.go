@@ -182,6 +182,16 @@ func allScenarios() []scenario {
 			},
 		},
 		{
+			name: "invalid_limit",
+			steps: []step{
+				{key: "k1", limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 0, Period: time.Second}, cost: 1, wantErr: ratelimit.ErrInvalidLimit},
+				{key: "k1", limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 10, Period: 500 * time.Microsecond}, cost: 1, wantErr: ratelimit.ErrInvalidLimit},
+				{key: "k1", limit: ratelimit.Limit{Algorithm: "unknown", Rate: 10, Period: time.Second}, cost: 1, wantErr: ratelimit.ErrInvalidLimit},
+				{key: "k1", limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 2000, Period: time.Millisecond}, cost: 1, wantErr: ratelimit.ErrInvalidLimit},
+				{key: "k1", limit: ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 10, Period: time.Second, Burst: 5}, cost: 1, wantErr: ratelimit.ErrInvalidLimit},
+			},
+		},
+		{
 			name: "policy_change_resets_state",
 			steps: []step{
 				{
