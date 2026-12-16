@@ -163,7 +163,7 @@ the input slice in a way that corrupts it on deny.
 **Acceptance:** `go test ./ratelimit/algo/ -run '^$' -fuzz FuzzTokenBucketInvariants -fuzztime 20s` (repeat per fuzz target); seed corpus runs in plain `go test`.
 **Done when:** 20 s of fuzzing per target finds nothing; any found crashers are committed under `testdata/fuzz/`.
 
-### - [ ] M1.6 Conformance suite (FR-08)
+### - [x] M1.6 Conformance suite (FR-08)
 **Files:** `ratelimit/ratelimittest/conformance.go`, `ratelimit/ratelimittest/scenarios.go`
 **Signatures:**
 ```go
