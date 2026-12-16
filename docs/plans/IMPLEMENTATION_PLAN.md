@@ -225,7 +225,7 @@ caller's client.
 **Acceptance:** `go test -race ./ratelimit/redisstore/ -run 'TestNew|TestKey|TestBackend|TestTimeout'`
 **Done when:** tests pass.
 
-### - [ ] M2.2 Lua scripts for the three algorithms (FR-02..04, FR-07)
+### - [x] M2.2 Lua scripts for the three algorithms (FR-02..04, FR-07)
 **Files:** `ratelimit/redisstore/scripts/tokenbucket.lua`, `gcra.lua`, `slidinglog.lua`
 **Behaviour:** ports of ARCHITECTURE §4.1–4.3 with the argument contract in §5.2; return `{allowed, remaining,
 retry_after_us, reset_after_us}` as integers (Lua floors with `math.floor`, ceil with `math.ceil`). Every write sets
