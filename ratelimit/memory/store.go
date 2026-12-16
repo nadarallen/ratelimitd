@@ -284,7 +284,7 @@ func hashLimit(l ratelimit.Limit) uint64 {
 	var buf [24]byte
 	binary.LittleEndian.PutUint64(buf[0:8], uint64(l.Rate))                   //nolint:gosec // validated Rate > 0
 	binary.LittleEndian.PutUint64(buf[8:16], uint64(l.Period.Microseconds())) //nolint:gosec // validated Period >= 1ms
-	binary.LittleEndian.PutUint64(buf[16:24], uint64(l.Burst))                //nolint:gosec // validated Burst >= 0
+	binary.LittleEndian.PutUint64(buf[16:24], uint64(l.EffectiveBurst()))     //nolint:gosec // validated burst > 0
 	h := uint64(fnvOffset64)
 	for _, b := range buf {
 		h ^= uint64(b)

@@ -45,25 +45,23 @@ func SlidingLog(state *SlidingLogState, nowUs int64, l ratelimit.Limit, cost int
 	if count+cost <= l.Rate {
 		allowed = true
 		remaining = l.Rate - count - cost
-		if cost > 0 {
-			if len(pruned) == 0 || nowUs >= pruned[len(pruned)-1] {
-				// Common case: append in place (amortised O(cost)).
-				for range cost {
-					entries = append(entries, nowUs)
-				}
-			} else {
-				// Keep Entries sorted ascending even if clock skews backwards.
-				out := make([]int64, len(pruned)+int(cost))
-				pos := sort.Search(len(pruned), func(i int) bool {
-					return pruned[i] > nowUs
-				})
-				copy(out[:pos], pruned[:pos])
-				for i := pos; i < pos+int(cost); i++ {
-					out[i] = nowUs
-				}
-				copy(out[pos+int(cost):], pruned[pos:])
-				entries = out
+		if len(pruned) == 0 || nowUs >= pruned[len(pruned)-1] {
+			// Common case: append in place (amortised O(cost)).
+			for range cost {
+				entries = append(entries, nowUs)
 			}
+		} else {
+			// Keep Entries sorted ascending even if clock skews backwards.
+			out := make([]int64, len(pruned)+int(cost))
+			pos := sort.Search(len(pruned), func(i int) bool {
+				return pruned[i] > nowUs
+			})
+			copy(out[:pos], pruned[:pos])
+			for i := pos; i < pos+int(cost); i++ {
+				out[i] = nowUs
+			}
+			copy(out[pos+int(cost):], pruned[pos:])
+			entries = out
 		}
 	} else {
 		allowed = false
@@ -76,7 +74,8 @@ func SlidingLog(state *SlidingLogState, nowUs int64, l ratelimit.Limit, cost int
 	if len(entries) > 0 {
 		resetAfterUs = entries[len(entries)-1] + periodUs - nowUs
 	}
-	ttlUs := periodUs + ttlGraceUs
+	// Entries in the future (clock skew) can outlive the period.
+	ttlUs := max(periodUs, resetAfterUs) + ttlGraceUs
 
 	newState := SlidingLogState{Entries: entries}
 	dec := ratelimit.Decision{

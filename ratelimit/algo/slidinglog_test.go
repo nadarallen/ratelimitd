@@ -108,10 +108,10 @@ func TestSlidingLogRetryAfterWithCost(t *testing.T) {
 func TestSlidingLogResetAfter(t *testing.T) {
 	lim := ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 3, Period: time.Second}
 
-	// Empty log (cost 0 hits empty-log ResetAfter branch).
-	_, decEmpty, _ := SlidingLog(nil, 500_000, lim, 0)
-	if decEmpty.ResetAfter != 0 {
-		t.Fatalf("empty log ResetAfter = %s, want 0", decEmpty.ResetAfter)
+	// Empty log, cost 1 (allowed): the only entry is the new one.
+	_, decEmpty, _ := SlidingLog(nil, 500_000, lim, 1)
+	if decEmpty.ResetAfter != time.Second {
+		t.Fatalf("empty log ResetAfter = %s, want 1s", decEmpty.ResetAfter)
 	}
 
 	// Non-empty log: entries at 100ms, 200ms, 300ms; checked at 500ms with cost 1 (denied).
@@ -211,4 +211,14 @@ func BenchmarkSlidingLogFull(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestSlidingLogTTLCoversFutureEntries(t *testing.T) {
+	lim := ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 3, Period: time.Second}
+	// A newest entry 2s in the future (clock skew) outlives one period.
+	st := &SlidingLogState{Entries: []int64{3_000_000}}
+	_, dec, ttlUs := SlidingLog(st, 1_000_000, lim, 1)
+	if ttlUs < dec.ResetAfter.Microseconds() {
+		t.Fatalf("ttl %dus shorter than ResetAfter %s", ttlUs, dec.ResetAfter)
+	}
 }

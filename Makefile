@@ -1,5 +1,7 @@
 GOPATH_BIN := $(shell go env GOPATH)/bin
 export PATH := $(GOPATH_BIN):$(PATH)
+# Skip the race detector's 1s sleep at process exit; does not change test semantics.
+export GORACE ?= atexit_sleep_ms=0
 
 PKGS = $(shell go list ./... 2>/dev/null)
 

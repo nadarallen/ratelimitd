@@ -200,7 +200,7 @@ sliding-log members unique across replicas. Each script touches exactly one key 
 ### 5.3 Conformance (`ratelimit/ratelimittest`)
 ```go
 type Factory func(t *testing.T, clk *clock.Fake) ratelimit.Limiter
-func Run(t *testing.T, newLimiter Factory)
+func Run(t *testing.T, newLimiter Factory, opts Options) // Options.AdvanceHook syncs external time (e.g. miniredis.FastForward)
 ```
 A table of scenarios (sequences of `{advance, key, limit, cost} → expected Decision`) shared by both
 backends. For Redis, the factory uses miniredis; because `now` comes from the fake clock, results are

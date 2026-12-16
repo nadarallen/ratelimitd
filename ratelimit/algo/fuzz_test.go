@@ -78,7 +78,7 @@ func FuzzTokenBucketInvariants(f *testing.F) {
 		periodMs := clampRange(rawPeriodMs, 1, 60_000)
 		maxRate := min(int64(10_000), periodMs*1000)
 		rate := clampRange(rawRate, 1, uint32(maxRate)) //nolint:gosec // maxRate is in [1000, 10000]
-		burst := clampRange(rawBurst, 1, 10_000)
+		burst := clampRange(rawBurst, 0, 10_000)        // 0 means Burst defaults to Rate
 
 		lim := ratelimit.Limit{
 			Algorithm: ratelimit.TokenBucket,
@@ -102,6 +102,12 @@ func FuzzTokenBucketInvariants(f *testing.F) {
 			now += step.advanceUs
 			next, dec, _ := TokenBucket(st, now, lim, step.cost)
 			st = &next
+			if !dec.Allowed {
+				// Retrying after exactly RetryAfter must succeed.
+				if _, retry, _ := TokenBucket(&next, now+dec.RetryAfter.Microseconds(), lim, step.cost); !retry.Allowed {
+					t.Fatalf("step %d: denied again after RetryAfter=%s", i, dec.RetryAfter)
+				}
+			}
 
 			if dec.Remaining < 0 || dec.Remaining > capacity {
 				t.Fatalf("step %d: Remaining=%d out of [0, %d]", i, dec.Remaining, capacity)
@@ -114,8 +120,8 @@ func FuzzTokenBucketInvariants(f *testing.F) {
 			}
 		}
 
-		if got := maxWindowCost(allowed, periodUs, true); got > burst+rate {
-			t.Fatalf("max cost in Period (%d) > burst+rate (%d+%d)", got, burst, rate)
+		if got := maxWindowCost(allowed, periodUs, true); got > capacity+rate {
+			t.Fatalf("max cost in Period (%d) > capacity+rate (%d+%d)", got, capacity, rate)
 		}
 	})
 }
@@ -128,7 +134,7 @@ func FuzzGCRAInvariants(f *testing.F) {
 		periodMs := clampRange(rawPeriodMs, 1, 60_000)
 		maxRate := min(int64(10_000), periodMs*1000)
 		rate := clampRange(rawRate, 1, uint32(maxRate)) //nolint:gosec // maxRate is in [1000, 10000]
-		burst := clampRange(rawBurst, 1, 10_000)
+		burst := clampRange(rawBurst, 0, 10_000)        // 0 means Burst defaults to Rate
 
 		lim := ratelimit.Limit{
 			Algorithm: ratelimit.GCRA,
@@ -152,6 +158,12 @@ func FuzzGCRAInvariants(f *testing.F) {
 			now += step.advanceUs
 			next, dec, _ := GCRA(st, now, lim, step.cost)
 			st = &next
+			if !dec.Allowed {
+				// Retrying after exactly RetryAfter must succeed.
+				if _, retry, _ := GCRA(&next, now+dec.RetryAfter.Microseconds(), lim, step.cost); !retry.Allowed {
+					t.Fatalf("step %d: denied again after RetryAfter=%s", i, dec.RetryAfter)
+				}
+			}
 
 			if dec.Remaining < 0 || dec.Remaining > capacity {
 				t.Fatalf("step %d: Remaining=%d out of [0, %d]", i, dec.Remaining, capacity)
@@ -164,8 +176,8 @@ func FuzzGCRAInvariants(f *testing.F) {
 			}
 		}
 
-		if got := maxWindowCost(allowed, periodUs, true); got > burst+rate {
-			t.Fatalf("max cost in Period (%d) > burst+rate (%d+%d)", got, burst, rate)
+		if got := maxWindowCost(allowed, periodUs, true); got > capacity+rate {
+			t.Fatalf("max cost in Period (%d) > capacity+rate (%d+%d)", got, capacity, rate)
 		}
 	})
 }
@@ -199,6 +211,12 @@ func FuzzSlidingLogInvariants(f *testing.F) {
 			now += step.advanceUs
 			next, dec, _ := SlidingLog(st, now, lim, step.cost)
 			st = &next
+			if !dec.Allowed {
+				// Retrying after exactly RetryAfter must succeed.
+				if _, retry, _ := SlidingLog(&next, now+dec.RetryAfter.Microseconds(), lim, step.cost); !retry.Allowed {
+					t.Fatalf("step %d: denied again after RetryAfter=%s", i, dec.RetryAfter)
+				}
+			}
 
 			if dec.Remaining < 0 || dec.Remaining > capacity {
 				t.Fatalf("step %d: Remaining=%d out of [0, %d]", i, dec.Remaining, capacity)

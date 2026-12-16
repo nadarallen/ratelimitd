@@ -216,21 +216,24 @@ func TestEmissionInterval(t *testing.T) {
 }
 
 func TestValidateCost(t *testing.T) {
-	lim := Limit{Algorithm: TokenBucket, Rate: 10, Period: time.Second, Burst: 5}
+	tb := Limit{Algorithm: TokenBucket, Rate: 10, Period: time.Second, Burst: 5}
 	tests := []struct {
 		name    string
+		lim     Limit
 		cost    int64
 		wantErr bool
 	}{
-		{name: "zero", cost: 0, wantErr: true},
-		{name: "negative", cost: -1, wantErr: true},
-		{name: "above capacity", cost: 6, wantErr: true},
-		{name: "min valid", cost: 1, wantErr: false},
-		{name: "max valid", cost: 5, wantErr: false},
+		{name: "sliding window capacity is Rate", lim: Limit{Algorithm: SlidingWindow, Rate: 10, Period: time.Second}, cost: 10},
+		{name: "sliding window above Rate", lim: Limit{Algorithm: SlidingWindow, Rate: 10, Period: time.Second}, cost: 11, wantErr: true},
+		{name: "zero", lim: tb, cost: 0, wantErr: true},
+		{name: "negative", lim: tb, cost: -1, wantErr: true},
+		{name: "above capacity", lim: tb, cost: 6, wantErr: true},
+		{name: "min valid", lim: tb, cost: 1, wantErr: false},
+		{name: "max valid", lim: tb, cost: 5, wantErr: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := lim.ValidateCost(tc.cost)
+			err := tc.lim.ValidateCost(tc.cost)
 			if tc.wantErr {
 				if !errors.Is(err, ErrInvalidCost) {
 					t.Fatalf("ValidateCost(%d) error = %v, want ErrInvalidCost", tc.cost, err)
