@@ -199,7 +199,7 @@ Expected decisions are exact (all durations in µs).
 **Acceptance:** `go test -race ./ratelimit/...`
 **Done when:** tests pass; coverage of `ratelimit/...` ≥ 80 % (`make cover`).
 
-### - [ ] M1.8 Library example
+### - [x] M1.8 Library example
 **Files:** `ratelimit/example_test.go`
 **Tests:** `ExampleLimiter` — memory store with a fake clock, GCRA 2/s burst 2, three calls; `// Output:` shows `true true false`.
 **Acceptance:** `go test ./ratelimit/ -run Example`
