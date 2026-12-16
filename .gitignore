@@ -14,6 +14,7 @@ t3.json
 # Go build and test output
 /bin/
 /dist/
+/ratelimitd
 *.exe
 *.test
 *.out
@@ -24,5 +25,5 @@ go.work
 go.work.sum
 
 # Load-test output
-loadtest/results/*.json
+loadtest/results/*
 !loadtest/results/.gitkeep

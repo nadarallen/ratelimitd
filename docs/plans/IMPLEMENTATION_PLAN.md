@@ -27,7 +27,7 @@ run the acceptance command, then tick the box in the same commit. Unit tests nev
 
 ## M0 — Scaffold (3 h)
 
-### - [ ] M0.1 Module and tooling
+### - [x] M0.1 Module and tooling
 **Files:** `go.mod`, `Makefile`, `.golangci.yml`, `.env.example`, `loadtest/results/.gitkeep`, `docs/images/.gitkeep`
 **Behaviour:**
 - `go mod init github.com/nadarallen/ratelimitd`; `go` directive = current stable Go.
