@@ -74,15 +74,15 @@ func (f *Fake) Set(t time.Time)
 func ValidateKey(key string) error          // ErrInvalidKey if empty or len > MaxKeyLen
 func (l Limit) ValidateCost(cost int64) error // ErrInvalidCost if cost < 1 or > capacity (§4.4)
 func (l Limit) Capacity() int64              // EffectiveBurst for TB/GCRA, Rate for sliding log
-func (l Limit) EmissionInterval() int64      // T in µs = Period.Microseconds()/Rate, min 1
+func (l Limit) EmissionInterval() int64      // T in µs = ceil(Period.Microseconds()/Rate), min 1
 func ParseAlgorithm(s string) (Algorithm, error)
 ```
 **Tests:**
 - `TestLimitValidate` — table: valid TB/GCRA/SWL pass; `Rate<=0`, `Period<1ms`, `Burst<0`, unknown algorithm,
-  SWL with `Burst != 0 && Burst != Rate`, SWL with `Rate > 10000` → each returns an error that `errors.Is(err, ErrInvalidLimit)`.
+  GCRA with `Rate > Period_µs`, SWL with `Burst != 0 && Burst != Rate`, SWL with `Rate > 10000` → each returns an error that `errors.Is(err, ErrInvalidLimit)`.
 - `TestEffectiveBurst` — `Burst 0 → Rate`; `Burst 5 → 5`.
 - `TestCapacity` — TB/GCRA use burst, SWL uses rate.
-- `TestEmissionInterval` — `100/1m → 600000µs`; `3/1s → 333333µs`; `1000000/1ms → 1` (minimum).
+- `TestEmissionInterval` — `100/1m → 600000µs`; `3/1s → 333334µs`; `1000/1ms → 1` (minimum).
 - `TestValidateCost` — 0, -1, capacity+1 fail with `ErrInvalidCost`; 1 and capacity pass.
 - `TestValidateKey` — "", 257-byte key fail; 1-byte and 256-byte keys pass.
 - `TestParseAlgorithm` — the three names round-trip; "fixed_window" errors.
@@ -527,3 +527,4 @@ Sliding-window counter algorithm (+ conformance scenarios, README accuracy compa
 ## Open issues
 _Coding agents: record blockers or disagreements with the design here instead of working around them._
 - **M1.5 `FuzzGCRAInvariants` vs §4 `EmissionInterval()`:** ARCHITECTURE §4 defines `T = max(1, Period_us / Rate)` (integer floor division). When `Rate` does not divide `Period_us` (for example `Rate=1500, Period=2ms` gives `T=1µs`), `Period_us / T` exceeds `Rate`, so GCRA allows up to `burst + Period_us/T` units within `Period`, making `total allowed cost in any Period <= burst + rate` mathematically impossible for arbitrary valid limits. Kept the §4 `T` formula untouched and asserted `<= burst + Period_us/T` over `Period` (and `<= burst + rate` over `Rate*T`); decide whether GCRA should restrict `Rate` vs `Period_us` or accept truncated `T` semantics.
+  - Resolved: T = ceil, Rate ≤ Period_us for GCRA

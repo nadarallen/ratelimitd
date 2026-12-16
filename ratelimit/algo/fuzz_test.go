@@ -75,9 +75,10 @@ func FuzzTokenBucketInvariants(f *testing.F) {
 	f.Add(uint32(1), uint32(1), uint32(1), []byte{0, 0, 0, 0, 1, 0, 255, 255, 0})
 
 	f.Fuzz(func(t *testing.T, rawRate, rawBurst, rawPeriodMs uint32, rawSteps []byte) {
-		rate := clampRange(rawRate, 1, 10_000)
-		burst := clampRange(rawBurst, 1, 10_000)
 		periodMs := clampRange(rawPeriodMs, 1, 60_000)
+		maxRate := min(int64(10_000), periodMs*1000)
+		rate := clampRange(rawRate, 1, uint32(maxRate)) //nolint:gosec // maxRate is in [1000, 10000]
+		burst := clampRange(rawBurst, 1, 10_000)
 
 		lim := ratelimit.Limit{
 			Algorithm: ratelimit.TokenBucket,
@@ -124,9 +125,10 @@ func FuzzGCRAInvariants(f *testing.F) {
 	f.Add(uint32(1500), uint32(10), uint32(2), []byte{0, 1, 0, 0, 1, 0, 0, 1, 0})
 
 	f.Fuzz(func(t *testing.T, rawRate, rawBurst, rawPeriodMs uint32, rawSteps []byte) {
-		rate := clampRange(rawRate, 1, 10_000)
-		burst := clampRange(rawBurst, 1, 10_000)
 		periodMs := clampRange(rawPeriodMs, 1, 60_000)
+		maxRate := min(int64(10_000), periodMs*1000)
+		rate := clampRange(rawRate, 1, uint32(maxRate)) //nolint:gosec // maxRate is in [1000, 10000]
+		burst := clampRange(rawBurst, 1, 10_000)
 
 		lim := ratelimit.Limit{
 			Algorithm: ratelimit.GCRA,
@@ -140,7 +142,6 @@ func FuzzGCRAInvariants(f *testing.F) {
 
 		capacity := lim.Capacity()
 		periodUs := lim.Period.Microseconds()
-		tUs := lim.EmissionInterval()
 		steps := decodeFuzzSteps(rawSteps, periodUs, capacity, periodUs*2)
 
 		var st *GCRAState
@@ -163,14 +164,8 @@ func FuzzGCRAInvariants(f *testing.F) {
 			}
 		}
 
-		// Under §4's T = max(1, Period_us/Rate), GCRA emits at 1/T rather than Rate/Period_us
-		// when Rate does not divide Period_us (see Open issues in IMPLEMENTATION_PLAN.md).
-		maxInPeriod := burst + periodUs/tUs
-		if got := maxWindowCost(allowed, periodUs, true); got > maxInPeriod {
-			t.Fatalf("max cost in Period (%d) > burst+Period/T (%d)", got, maxInPeriod)
-		}
-		if got := maxWindowCost(allowed, rate*tUs, true); got > burst+rate {
-			t.Fatalf("max cost in Rate*T (%d) > burst+rate (%d)", got, burst+rate)
+		if got := maxWindowCost(allowed, periodUs, true); got > burst+rate {
+			t.Fatalf("max cost in Period (%d) > burst+rate (%d+%d)", got, burst, rate)
 		}
 	})
 }

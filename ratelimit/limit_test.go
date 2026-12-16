@@ -82,6 +82,19 @@ func TestLimitValidate(t *testing.T) {
 			limit: Limit{Algorithm: GCRA, Rate: 1, Period: MaxPeriod, Burst: 142},
 		},
 		{
+			name:  "valid gcra rate equals period microseconds",
+			limit: Limit{Algorithm: GCRA, Rate: 1000, Period: time.Millisecond, Burst: 10},
+		},
+		{
+			name:  "valid token bucket rate exceeds period microseconds",
+			limit: Limit{Algorithm: TokenBucket, Rate: 10_000, Period: time.Millisecond, Burst: 10},
+		},
+		{
+			name:    "gcra rate exceeds period microseconds",
+			limit:   Limit{Algorithm: GCRA, Rate: 1_000_000, Period: time.Millisecond},
+			wantErr: true,
+		},
+		{
 			name:    "overflowing burst and interval",
 			limit:   Limit{Algorithm: GCRA, Rate: 1, Period: MaxPeriod, Burst: 1_000_000},
 			wantErr: true,
@@ -185,11 +198,11 @@ func TestEmissionInterval(t *testing.T) {
 		{
 			name:  "3 per 1s",
 			limit: Limit{Rate: 3, Period: time.Second},
-			want:  333_333,
+			want:  333_334,
 		},
 		{
-			name:  "1000000 per 1ms clamps to 1",
-			limit: Limit{Rate: 1_000_000, Period: time.Millisecond},
+			name:  "1000 per 1ms minimum",
+			limit: Limit{Rate: 1000, Period: time.Millisecond},
 			want:  1,
 		},
 	}

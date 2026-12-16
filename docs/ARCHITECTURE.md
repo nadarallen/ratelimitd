@@ -59,7 +59,7 @@ type Limit struct {
     Burst     int64         // 0 means Burst = Rate. Ignored (must be 0 or == Rate) for SlidingWindow.
 }
 
-func (l Limit) Validate() error        // returns ErrInvalidLimit; enforces B*T <= MaxResetMicros for TB/GCRA
+func (l Limit) Validate() error        // returns ErrInvalidLimit; enforces B*T <= MaxResetMicros, and Rate <= Period_µs for GCRA
 func (l Limit) EffectiveBurst() int64  // Burst, or Rate if Burst == 0
 
 type Decision struct {
@@ -96,7 +96,7 @@ const MaxResetMicros = 1 << 52 // ~142 years; keeps Duration ns and IEEE-754/Lua
 All times are **integer microseconds** (`now = clock.Now().UnixMicro()`), in Go and Lua alike, so both backends
 round identically. Durations in `Decision` are microsecond-exact; tests compare them exactly.
 
-Let `B = EffectiveBurst()`, `T = Period / Rate` in µs (integer division, minimum 1). `Validate()` enforces `Period <= MaxPeriod` (365 days) and `B * T <= MaxResetMicros` (2^52 µs) so nanosecond `Decision` durations cannot overflow `int64` and IEEE-754 / Lua 5.1 doubles remain exact.
+Let `B = EffectiveBurst()`, `T = ceil(Period_µs / Rate)` in µs (`(Period_µs + Rate - 1) / Rate`, minimum 1). `Validate()` enforces `Period <= MaxPeriod` (365 days) and `B * T <= MaxResetMicros` (2^52 µs) so nanosecond `Decision` durations cannot overflow `int64` and IEEE-754 / Lua 5.1 doubles remain exact. For `GCRA`, `Validate()` additionally rejects `Rate > Period_µs` (so `T` never clamps below 1 µs and silently throttles the rate); `TokenBucket` permits `Rate > Period_µs` because it refills continuously in `float64` rather than using `T` (its `ResetAfter` uses `r = Rate / Period_µs` directly, and `B <= MaxResetMicros` preserves exact float tokens and duration bounds).
 
 ### 4.1 Token bucket — state `{tokens float64, last int64}` (`algo.TokenBucket`)
 ```
@@ -129,7 +129,7 @@ else:         denied;  keep tat;     Remaining = floor(max(0, now - (tat - burst
 TTL = ResetAfter (+1 ms)
 ```
 Property (tested): for `Period` divisible by `Rate`, GCRA and the token bucket return identical
-`Allowed`/`Remaining` sequences for the same request schedule.
+`Allowed`/`Remaining` sequences for the same request schedule. When `Rate` does not divide `Period_µs`, GCRA rounds the effective rate down to `1/T` (relative error `< 1/T`) so it never exceeds `burst + rate` in any `Period`, while `TokenBucket` keeps the exact rate.
 
 ### 4.3 Sliding-window log — state `[]int64` sorted timestamps (`algo.SlidingLog`)
 Exact: at most `Rate` units in any window `(now - Period, now]`. A request of cost `c` adds `c` entries.

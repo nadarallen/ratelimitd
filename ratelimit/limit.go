@@ -84,6 +84,9 @@ func (l Limit) Validate() error {
 
 	switch l.Algorithm {
 	case TokenBucket, GCRA:
+		if l.Algorithm == GCRA && l.Rate > l.Period.Microseconds() {
+			return fmt.Errorf("%w: gcra rate %d exceeds period %dµs", ErrInvalidLimit, l.Rate, l.Period.Microseconds())
+		}
 		// Bound B*T <= 2^52 µs so nanosecond durations never overflow int64 and
 		// float64/Lua 5.1 doubles remain integer-exact.
 		t := l.EmissionInterval()
@@ -120,17 +123,14 @@ func (l Limit) Capacity() int64 {
 	return l.EffectiveBurst()
 }
 
-// EmissionInterval returns the emission interval T in microseconds
-// (Period.Microseconds() / Rate), with a minimum of 1.
+// EmissionInterval returns the emission interval T in microseconds as
+// ceil(Period.Microseconds() / Rate), with a minimum of 1.
 func (l Limit) EmissionInterval() int64 {
-	if l.Rate <= 0 {
+	p := l.Period.Microseconds()
+	if l.Rate <= 0 || p <= 0 || l.Rate >= p {
 		return 1
 	}
-	t := l.Period.Microseconds() / l.Rate
-	if t < 1 {
-		return 1
-	}
-	return t
+	return (p + l.Rate - 1) / l.Rate
 }
 
 // ValidateCost checks that cost is between 1 and the limit's Capacity inclusive.
