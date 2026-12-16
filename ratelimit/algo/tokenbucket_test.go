@@ -165,6 +165,20 @@ func TestTokenBucketClockGoesBackwards(t *testing.T) {
 	if next.Tokens != 1 {
 		t.Fatalf("Tokens = %v, want 1 (no gain on backward clock)", next.Tokens)
 	}
+	if next.Last != now {
+		t.Fatalf("Last = %d, want %d (must not move backwards)", next.Last, now)
+	}
+
+	// Clock going backwards then forwards must not double-credit the elapsed interval.
+	drained, _, _ := TokenBucket(nil, now, lim, 5)
+	back, decBack, _ := TokenBucket(&drained, 500_000, lim, 1)
+	if decBack.Allowed {
+		t.Fatal("expected denial on drained bucket when clock moves backwards")
+	}
+	fwd, decFwd, _ := TokenBucket(&back, now, lim, 1)
+	if decFwd.Allowed || fwd.Tokens != 0 {
+		t.Fatalf("token gain from clock skew: allowed=%v tokens=%v, want false, 0", decFwd.Allowed, fwd.Tokens)
+	}
 }
 
 func TestTokenBucketResetAfterAndTTL(t *testing.T) {

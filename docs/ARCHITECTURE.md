@@ -103,7 +103,7 @@ Let `B = EffectiveBurst()`, `T = Period / Rate` in µs (integer division, minimu
 refill per µs  r = Rate / Period_µs
 if no state:   tokens = B, last = now
 elapsed = max(0, now - last)
-tokens  = min(B, tokens + elapsed * r);  last = now
+tokens  = min(B, tokens + elapsed * r);  last = max(last, now)
 if tokens >= cost:  tokens -= cost; allowed
                     RetryAfter = 0
 else:               denied (state saved with refilled tokens, nothing consumed)

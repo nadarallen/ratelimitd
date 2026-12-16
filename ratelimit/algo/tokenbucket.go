@@ -36,7 +36,7 @@ func TokenBucket(state *TokenBucketState, nowUs int64, l ratelimit.Limit, cost i
 
 	elapsed := max(int64(0), nowUs-last)
 	tokens = min(b, tokens+float64(elapsed)*r)
-	last = nowUs
+	last = max(last, nowUs)
 
 	var allowed bool
 	var retryAfterUs int64
