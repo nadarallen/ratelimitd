@@ -209,7 +209,7 @@ Expected decisions are exact (all durations in µs).
 
 ## M2 — Redis backend (8 h)
 
-### - [ ] M2.1 Store skeleton and script loading (FR-07)
+### - [x] M2.1 Store skeleton and script loading (FR-07)
 **Files:** `ratelimit/redisstore/store.go`, `ratelimit/redisstore/scripts.go`, `ratelimit/redisstore/scripts/*.lua` (stubs), `ratelimit/redisstore/store_test.go`
 **Signatures:** ARCHITECTURE §5.2. `scripts.go` embeds `scripts/*.lua` via `//go:embed` and builds `*redis.Script` values.
 **Behaviour:** `New` validates options (nil client → error), applies defaults, runs `SCRIPT LOAD` for all scripts; `Allow`
