@@ -1,6 +1,7 @@
 package algo
 
 import (
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -214,5 +215,43 @@ func TestTokenBucketMaxValidResetAfterDoesNotOverflow(t *testing.T) {
 	}
 	if dec.ResetAfter <= 0 {
 		t.Fatalf("ResetAfter = %s, want > 0 (must not overflow)", dec.ResetAfter)
+	}
+}
+
+func TestTokenBucketRetryAfterIsSufficient(t *testing.T) {
+	rng := rand.New(rand.NewPCG(42, 99)) //nolint:gosec // deterministic PRNG for rounding regression test
+
+	for range 200_000 {
+		rate := rng.Int64N(10_000) + 1
+		periodMs := rng.Int64N(60_000) + 1
+		burst := rng.Int64N(100) + 1
+		lim := ratelimit.Limit{
+			Algorithm: ratelimit.TokenBucket,
+			Rate:      rate,
+			Period:    time.Duration(periodMs) * time.Millisecond,
+			Burst:     burst,
+		}
+
+		now := int64(1_000_000)
+		// Drain and partially refill to produce fractional tokens.
+		s, _, _ := TokenBucket(nil, now, lim, burst)
+		now += rng.Int64N(lim.Period.Microseconds()) + 1
+		cost := rng.Int64N(burst) + 1
+		s2, dec, _ := TokenBucket(&s, now, lim, cost)
+		if !dec.Allowed {
+			_, retryDec, _ := TokenBucket(&s2, now+dec.RetryAfter.Microseconds(), lim, cost)
+			if !retryDec.Allowed {
+				t.Fatalf("denied at now+RetryAfter for rate=%d period=%s burst=%d cost=%d retry=%s tokens=%.17g",
+					rate, lim.Period, burst, cost, dec.RetryAfter, s2.Tokens)
+			}
+		}
+		// Verify ResetAfter restores full capacity.
+		if dec.ResetAfter > 0 {
+			_, resetDec, _ := TokenBucket(&s2, now+dec.ResetAfter.Microseconds(), lim, burst)
+			if !resetDec.Allowed {
+				t.Fatalf("full burst denied at now+ResetAfter for rate=%d period=%s burst=%d reset=%s tokens=%.17g",
+					rate, lim.Period, burst, dec.ResetAfter, s2.Tokens)
+			}
+		}
 	}
 }

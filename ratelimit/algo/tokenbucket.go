@@ -35,7 +35,9 @@ func TokenBucket(state *TokenBucketState, nowUs int64, l ratelimit.Limit, cost i
 	}
 
 	elapsed := max(int64(0), nowUs-last)
-	tokens = min(b, tokens+float64(elapsed)*r)
+	// Explicit float64() prevents FMA fusion (e.g. arm64 FMADDD, amd64-v3 VFMADD)
+	// so rounding matches Redis Lua bit-for-bit.
+	tokens = min(b, tokens+float64(float64(elapsed)*r))
 	last = max(last, nowUs)
 
 	var allowed bool
@@ -45,11 +47,11 @@ func TokenBucket(state *TokenBucketState, nowUs int64, l ratelimit.Limit, cost i
 		tokens -= costF
 		allowed = true
 	} else {
-		retryAfterUs = int64(math.Ceil((costF - tokens) / r))
+		retryAfterUs = ceilWaitUs(tokens, costF, r)
 	}
 
 	remaining := int64(math.Floor(tokens))
-	resetAfterUs := int64(math.Ceil((b - tokens) / r))
+	resetAfterUs := ceilWaitUs(tokens, b, r)
 	ttlUs := resetAfterUs + ttlGraceUs
 
 	newState := TokenBucketState{
@@ -64,4 +66,16 @@ func TokenBucket(state *TokenBucketState, nowUs int64, l ratelimit.Limit, cost i
 		ResetAfter: time.Duration(resetAfterUs) * time.Microsecond,
 	}
 	return newState, dec, ttlUs
+}
+
+func ceilWaitUs(tokens, target, r float64) int64 {
+	if tokens >= target {
+		return 0
+	}
+	us := int64(math.Ceil((target - tokens) / r))
+	// Guard against float rounding leaving tokens + us*r 1µs short of target.
+	for tokens+float64(float64(us)*r) < target {
+		us++
+	}
+	return us
 }

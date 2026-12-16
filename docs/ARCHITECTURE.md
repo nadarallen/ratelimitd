@@ -112,6 +112,9 @@ Remaining  = floor(tokens)
 ResetAfter = ceil((B - tokens) / r)
 TTL        = ResetAfter (+1 ms), after which a missing key ≡ full bucket
 ```
+Notes:
+- Compute `tokens + float64(elapsed * r)` with separate product and sum roundings (no FMA fusion in Go) so IEEE-754 results match Redis Lua bit-for-bit.
+- After `ceil((target - tokens) / r)` for `RetryAfter` and `ResetAfter`, increment by 1 µs if `tokens + float64(wait * r) < target` so float rounding never leaves `RetryAfter` or `ResetAfter` 1 µs short.
 
 ### 4.2 GCRA — state `{tat int64}` (`algo.GCRA`)
 Generic Cell Rate Algorithm (virtual scheduling). Same observable behaviour as the token bucket with
