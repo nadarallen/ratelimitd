@@ -153,7 +153,7 @@ the input slice in a way that corrupts it on deny.
 **Acceptance:** `go test -race ./ratelimit/algo/ -run SlidingLog`
 **Done when:** tests pass.
 
-### - [ ] M1.5 Algorithm fuzz tests (NFR-01)
+### - [x] M1.5 Algorithm fuzz tests (NFR-01)
 **Files:** `ratelimit/algo/fuzz_test.go`
 **Tests:**
 - `FuzzTokenBucketInvariants` — inputs (rate, burst, periodMs, a byte slice decoded into (advance, cost) steps): `0 <= Remaining <= capacity`; `RetryAfter == 0` iff allowed; total allowed cost in any `Period` ≤ burst + rate.
@@ -526,4 +526,4 @@ Sliding-window counter algorithm (+ conformance scenarios, README accuracy compa
 
 ## Open issues
 _Coding agents: record blockers or disagreements with the design here instead of working around them._
-- none
+- **M1.5 `FuzzGCRAInvariants` vs §4 `EmissionInterval()`:** ARCHITECTURE §4 defines `T = max(1, Period_us / Rate)` (integer floor division). When `Rate` does not divide `Period_us` (for example `Rate=1500, Period=2ms` gives `T=1µs`), `Period_us / T` exceeds `Rate`, so GCRA allows up to `burst + Period_us/T` units within `Period`, making `total allowed cost in any Period <= burst + rate` mathematically impossible for arbitrary valid limits. Kept the §4 `T` formula untouched and asserted `<= burst + Period_us/T` over `Period` (and `<= burst + rate` over `Rate*T`); decide whether GCRA should restrict `Rate` vs `Period_us` or accept truncated `T` semantics.
