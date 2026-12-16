@@ -182,7 +182,7 @@ Expected decisions are exact (all durations in µs).
 **Acceptance:** `go vet ./ratelimit/ratelimittest/`
 **Done when:** compiles; used by M1.7.
 
-### - [ ] M1.7 In-memory backend (FR-06, NFR-01, NFR-05)
+### - [x] M1.7 In-memory backend (FR-06, NFR-01, NFR-05)
 **Files:** `ratelimit/memory/store.go`, `ratelimit/memory/shard.go`, `ratelimit/memory/store_test.go`
 **Signatures:** ARCHITECTURE §5.1.
 **Behaviour:** validate key/limit/cost → pick shard → lock → load entry (absent if expired or algo/limit hash differ)
