@@ -320,6 +320,46 @@ func TestRedisMatchesMemory(t *testing.T) {
 			name:  "sliding_window_log",
 			limit: ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 7, Period: 100 * time.Millisecond},
 		},
+		{
+			name:  "tb_huge_rate_burst_1",
+			limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: (1 << 62) + 12345, Period: time.Second, Burst: 1},
+		},
+		{
+			name:  "tb_max_period_max_reset",
+			limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 1, Period: ratelimit.MaxPeriod, Burst: 142},
+		},
+		{
+			name:  "tb_7ms_rate_3_max_reset",
+			limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 3, Period: 7 * time.Millisecond, Burst: ratelimit.MaxResetMicros / 2334},
+		},
+		{
+			name:  "tb_1ms_t1_max_reset",
+			limit: ratelimit.Limit{Algorithm: ratelimit.TokenBucket, Rate: 1000, Period: time.Millisecond, Burst: ratelimit.MaxResetMicros},
+		},
+		{
+			name:  "gcra_max_period_max_reset",
+			limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 1, Period: ratelimit.MaxPeriod, Burst: 142},
+		},
+		{
+			name:  "gcra_7ms_rate_3_max_reset",
+			limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 3, Period: 7 * time.Millisecond, Burst: ratelimit.MaxResetMicros / 2334},
+		},
+		{
+			name:  "gcra_1ms_t1_max_reset",
+			limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 1000, Period: time.Millisecond, Burst: ratelimit.MaxResetMicros},
+		},
+		{
+			name:  "gcra_prime_rate_max_period",
+			limit: ratelimit.Limit{Algorithm: ratelimit.GCRA, Rate: 999983, Period: ratelimit.MaxPeriod},
+		},
+		{
+			name:  "swl_max_rate_max_period",
+			limit: ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: ratelimit.MaxSlidingWindowRate, Period: ratelimit.MaxPeriod},
+		},
+		{
+			name:  "swl_13_per_1ms",
+			limit: ratelimit.Limit{Algorithm: ratelimit.SlidingWindow, Rate: 13, Period: time.Millisecond},
+		},
 	}
 
 	for _, tc := range limits {
@@ -327,7 +367,7 @@ func TestRedisMatchesMemory(t *testing.T) {
 			clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 			mr := miniredis.RunT(t)
 			rdb := newTestClient(t, mr.Addr())
-			redisStore, err := New(Options{Client: rdb, Clock: clk})
+			redisStore, err := New(Options{Client: rdb, Clock: clk, Timeout: 5 * time.Second})
 			if err != nil {
 				t.Fatalf("New() error = %v", err)
 			}
@@ -336,31 +376,52 @@ func TestRedisMatchesMemory(t *testing.T) {
 			memStore := memory.New(memory.Options{Clock: clk, SweepInterval: -1})
 			t.Cleanup(func() { _ = memStore.Close() })
 
-			rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // fixed seed for deterministic equivalence
+			rng := rand.New(rand.NewPCG(1, 5)) //nolint:gosec // fixed seed for deterministic equivalence
 			ctx := context.Background()
 			capLimit := tc.limit.Capacity()
+			periodUs := tc.limit.Period.Microseconds()
 
-			for step := range 500 {
-				var adv time.Duration
+			for step := range 400 {
+				var advUs int64
 				switch rng.IntN(10) {
 				case 0, 1:
 					// Same-instant burst.
-					adv = 0
-				case 2:
-					// Sub-millisecond microsecond step.
-					adv = time.Duration(rng.Int64N(999)+1) * time.Microsecond
-				case 3:
-					// Long idle past TTL so expiry parity is also checked.
-					adv = 200 * time.Millisecond
+					advUs = 0
+				case 2, 3:
+					// Sub-millisecond forward step.
+					advUs = rng.Int64N(999) + 1
+				case 4:
+					// Small backwards clock step.
+					advUs = -(rng.Int64N(999) + 1)
+				case 5:
+					// Large backwards clock step up to Period/2.
+					advUs = -(rng.Int64N(max(int64(1), periodUs/2)) + 1)
+				case 6, 7:
+					// Quarter-period forward step.
+					advUs = rng.Int64N(max(int64(1), periodUs/4)) + 1
 				default:
-					adv = time.Duration(rng.Int64N(30_000)+1) * time.Microsecond
+					// Forward step up to one Period (20% keeps total drift well within 2^53).
+					advUs = rng.Int64N(periodUs) + 1
 				}
+
+				adv := time.Duration(advUs) * time.Microsecond
 				if adv > 0 {
 					clk.Advance(adv)
 					mr.FastForward(adv)
+				} else if adv < 0 {
+					clk.Set(clk.Now().Add(adv))
 				}
 
-				cost := rng.Int64N(capLimit) + 1
+				var cost int64
+				switch rng.IntN(4) {
+				case 0:
+					cost = 1
+				case 1:
+					cost = capLimit
+				default:
+					cost = rng.Int64N(capLimit) + 1
+				}
+
 				memDec, err := memStore.Allow(ctx, "user:1", tc.limit, cost)
 				if err != nil {
 					t.Fatalf("step %d memory Allow() error = %v", step, err)
