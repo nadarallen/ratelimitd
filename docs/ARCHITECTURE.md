@@ -115,7 +115,7 @@ TTL        = ResetAfter (+1 ms), after which a missing key ≡ full bucket
 Notes:
 - Compute `tokens + float64(elapsed * r)` with separate product and sum roundings (no FMA fusion in Go) so IEEE-754 results match Redis Lua bit-for-bit.
 - After `ceil((target - tokens) / r)` for `RetryAfter` and `ResetAfter`, increment by 1 µs **while** `tokens + float64(wait * r) < target` (a loop, not a single check) so float rounding never leaves `RetryAfter` or `ResetAfter` 1 µs short.
-- Backwards clock step (`now < last`): `last` stays at `max(last, now)` and `elapsed` is 0, so no tokens are double-credited; `RetryAfter`, `ResetAfter`, and `TTL` are measured from `last` (not `now`), so a retry at `now + RetryAfter` while the clock remains behind `last` stays denied until `last + RetryAfter`.
+- Backwards clock step (`now < last`): `last` stays at `max(last, now)` and `elapsed` is 0, so no tokens are double-credited; `RetryAfter` and `ResetAfter` are measured from `last` (not `now`), so a retry at `now + RetryAfter` while the clock remains behind `last` stays denied until `last + RetryAfter`. Keys expire at `now + ResetAfter + 1 ms`, so after a backwards clock step they may expire early (and Redis `PEXPIRE` millisecond rounding can keep a key alive up to ~2 ms longer than memory).
 
 ### 4.2 GCRA — state `{tat int64}` (`algo.GCRA`)
 Generic Cell Rate Algorithm (virtual scheduling). Same observable behaviour as the token bucket with
@@ -134,6 +134,7 @@ TTL = ResetAfter (+1 ms)
 ```
 Property (tested): for `Period` divisible by `Rate`, GCRA and the token bucket return identical
 `Allowed`/`Remaining` sequences for the same request schedule. When `Rate` does not divide `Period_µs`, GCRA rounds the effective rate down to `1/T` (relative error `< 1/T`) so it never exceeds `burst + rate` in any `Period`, while `TokenBucket` keeps the exact rate.
+Note: in IEEE-754 float64 (Lua), compute `diff = (now - tat) + (burstOffset - increment)` and evaluate `newTat = tat + increment` only on the allowed path (`diff >= 0`) so intermediate values stay within `now + B*T <= 2^53`.
 
 ### 4.3 Sliding-window log — state `[]int64` sorted timestamps (`algo.SlidingLog`)
 Exact: at most `Rate` units in any window `(now - Period, now]`. A request of cost `c` adds `c` entries.
@@ -176,14 +177,16 @@ func (s *Store) Len() int
 ### 5.2 Redis (`ratelimit/redisstore`)
 ```go
 type Options struct {
-    Client    redis.UniversalClient // required
+    Client    redis.UniversalClient // required; ContextTimeoutEnabled must be true on *redis.Client/*redis.ClusterClient/*redis.Ring
     KeyPrefix string                // default "rld"
     Timeout   time.Duration         // per call, default 50ms
     Clock     clock.Clock           // default clock.Real()
 }
-func New(opts Options) (*Store, error) // loads scripts (SCRIPT LOAD) eagerly
+func New(opts Options) (*Store, error) // loads scripts (SCRIPT LOAD) eagerly with max(Timeout, 5s)
 func (s *Store) Ping(ctx context.Context) error
 ```
+`New` rejects `*redis.Client`, `*redis.ClusterClient`, and `*redis.Ring` instances with `ContextTimeoutEnabled == false` because go-redis otherwise ignores per-call `context.WithTimeout` deadlines on socket reads.
+
 Key layout (one key per limited entity; every key has a TTL via `PEXPIRE`):
 
 | Algorithm | Key | Type | Content |
@@ -192,8 +195,8 @@ Key layout (one key per limited entity; every key has a TTL via `PEXPIRE`):
 | gcra | `{prefix}:v1:gcra:{lh}:{key}` | STRING | TAT in µs |
 | sliding_window_log | `{prefix}:v1:swl:{lh}:{key}` | ZSET | score = timestamp µs, member = `"{now}:{nonce}:{i}"` |
 
-`{lh}` is the first 8 hex chars of an FNV-64a hash of `(Rate, Period_µs, EffectiveBurst())` (so `Burst 0` and `Burst == Rate` share state, exactly as in the memory backend), so changing a policy's limit starts
-fresh state (matching the memory backend; old keys simply expire). The `key` is the service's `{policy}:{client key}` (see §6). Scripts live in `ratelimit/redisstore/scripts/*.lua`,
+`{lh}` is the first 8 hex chars of an FNV-64a hash of `(Rate, Period_µs, EffectiveBurst())` (so `Burst 0` and `Burst == Rate` share state, exactly as in the memory backend), so changing a policy's limit (`A → B`) starts
+fresh state (matching the memory backend; old keys simply expire). If a key alternates back (`A → B → A`) within A's TTL, the two backends differ: the memory store holds one entry per key and overwrote A's state with B (so returning to A starts fresh), whereas Redis keeps separate keys per `{alg}:{lh}` and resumes A's prior state until that key expires. The `key` is the service's `{policy}:{client key}` (see §6). Scripts live in `ratelimit/redisstore/scripts/*.lua`,
 are embedded with `//go:embed`, receive `KEYS[1]` plus `ARGV = now_us, rate, period_us, burst, cost[, nonce]`,
 and return `{allowed, remaining, retry_after_us, reset_after_us}` as integers. The nonce (8 random bytes, hex) keeps
 sliding-log members unique across replicas. Each script touches exactly one key → atomic and Cluster-safe.
@@ -201,7 +204,7 @@ sliding-log members unique across replicas. Each script touches exactly one key 
 ### 5.3 Conformance (`ratelimit/ratelimittest`)
 ```go
 type Factory func(t *testing.T, clk *clock.Fake) ratelimit.Limiter
-func Run(t *testing.T, newLimiter Factory, opts Options) // Options.AdvanceHook syncs external time (e.g. miniredis.FastForward)
+func Run(t *testing.T, newLimiter Factory, opts Options) // AdvanceHook syncs external time (e.g. miniredis.FastForward); SkipTTL skips expired_key_is_fresh
 ```
 A table of scenarios (sequences of `{advance, key, limit, cost} → expected Decision`) shared by both
 backends. For Redis, the factory uses miniredis; because `now` comes from the fake clock, results are

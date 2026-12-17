@@ -169,7 +169,8 @@ the input slice in a way that corrupts it on deny.
 ```go
 type Factory func(t *testing.T, clk *clock.Fake) ratelimit.Limiter
 // AdvanceHook lets a backend keep external time in sync (e.g. miniredis FastForward). May be nil.
-type Options struct { AdvanceHook func(d time.Duration) }
+// SkipTTL skips expired_key_is_fresh when external TTL clocks cannot be fast-forwarded.
+type Options struct { AdvanceHook func(d time.Duration); SkipTTL bool }
 func Run(t *testing.T, newLimiter Factory, opts Options)
 ```
 **Behaviour:** each scenario creates a fresh limiter and replays steps `{Advance, Key, Limit, Cost, Want Decision or WantErr}`.
@@ -212,7 +213,7 @@ Expected decisions are exact (all durations in µs).
 ### - [x] M2.1 Store skeleton and script loading (FR-07)
 **Files:** `ratelimit/redisstore/store.go`, `ratelimit/redisstore/scripts.go`, `ratelimit/redisstore/scripts/*.lua` (stubs), `ratelimit/redisstore/store_test.go`
 **Signatures:** ARCHITECTURE §5.2. `scripts.go` embeds `scripts/*.lua` via `//go:embed` and builds `*redis.Script` values.
-**Behaviour:** `New` validates options (nil client → error), applies defaults, runs `SCRIPT LOAD` for all scripts; `Allow`
+**Behaviour:** `New` validates options (nil client or missing `ContextTimeoutEnabled` → error), applies defaults, runs `SCRIPT LOAD` for all scripts; `Allow`
 validates input, builds key `"{prefix}:v1:{tb|gcra|swl}:{lh}:{key}"`, calls `script.Run` (EVALSHA, EVAL fallback) with a
 per-call timeout, maps any Redis/network/timeout error to `ErrBackend` (wrapped). `Close` does **not** close the
 caller's client.
