@@ -289,7 +289,7 @@ func TestRedisConformance(t *testing.T) {
 		mr := miniredis.RunT(t)
 		currentMR = mr
 		rdb := newTestClient(t, mr.Addr())
-		store, err := New(Options{Client: rdb, Clock: clk})
+		store, err := New(Options{Client: rdb, Clock: clk, Timeout: time.Second})
 		if err != nil {
 			t.Fatalf("New() error = %v", err)
 		}
@@ -706,7 +706,7 @@ func TestRedisEdgeCasesAndBackwardsSkew(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := newTestClient(t, mr.Addr())
 
-	store, err := New(Options{Client: rdb, Clock: clk})
+	store, err := New(Options{Client: rdb, Clock: clk, Timeout: time.Second})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
