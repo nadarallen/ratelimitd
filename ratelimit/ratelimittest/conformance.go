@@ -21,6 +21,9 @@ type Options struct {
 	// AdvanceHook lets a backend keep external time in sync with clk.Advance
 	// (for example miniredis.FastForward). May be nil.
 	AdvanceHook func(d time.Duration)
+	// SkipTTL skips the TTL-expiry scenario when external TTL clocks cannot be
+	// advanced in sync with clk (such as real Redis integration tests).
+	SkipTTL bool
 }
 
 // Run executes all conformance scenarios against limiters produced by newLimiter.
@@ -31,6 +34,9 @@ func Run(t *testing.T, newLimiter Factory, opts Options) {
 	for _, sc := range allScenarios() {
 		t.Run(sc.name, func(t *testing.T) {
 			t.Helper()
+			if opts.SkipTTL && sc.name == "expired_key_is_fresh" {
+				t.Skip("skipping TTL-expiry scenario without external clock advance")
+			}
 			clk := clock.NewFake(t0)
 			lim := newLimiter(t, clk)
 			t.Cleanup(func() {

@@ -69,7 +69,7 @@ func TestIntegrationConformance(t *testing.T) {
 		return store
 	}
 
-	ratelimittest.Run(t, factory, ratelimittest.Options{})
+	ratelimittest.Run(t, factory, ratelimittest.Options{SkipTTL: true})
 }
 
 func TestIntegrationNoScriptRecovery(t *testing.T) {
