@@ -1,9 +1,11 @@
 package grpcapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -287,5 +289,62 @@ func TestGRPCCallerDeadline(t *testing.T) {
 	_, err := client.Check(ctx, &ratelimitdv1.CheckRequest{Policy: testPolicy, Key: "k"})
 	if status.Code(err) != codes.DeadlineExceeded {
 		t.Fatalf("status = %s, want DeadlineExceeded", status.Code(err))
+	}
+}
+
+func TestGRPCStreamPanicRecovered(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+	listener := bufconn.Listen(1 << 20)
+	server := grpc.NewServer(grpc.StreamInterceptor(StreamRecover(logger)))
+
+	const serviceName = "ratelimitd.test.PanicStream"
+	server.RegisterService(&grpc.ServiceDesc{
+		ServiceName: serviceName,
+		HandlerType: (*any)(nil),
+		Streams: []grpc.StreamDesc{{
+			StreamName: "Boom",
+			Handler: func(any, grpc.ServerStream) error {
+				panic("secret-stream-panic-value")
+			},
+			ServerStreams: true,
+		}},
+	}, struct{}{})
+
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = listener.Close()
+	})
+
+	conn, err := grpc.NewClient(
+		"passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+			return listener.Dial()
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	stream, err := conn.NewStream(context.Background(), &grpc.StreamDesc{ServerStreams: true}, "/"+serviceName+"/Boom")
+	if err != nil {
+		t.Fatalf("NewStream: %v", err)
+	}
+	var dummy struct{}
+	err = stream.RecvMsg(&dummy)
+	if status.Code(err) != codes.Internal || status.Convert(err).Message() != "internal server error" {
+		t.Fatalf("stream error = %v, want generic Internal", err)
+	}
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "/"+serviceName+"/Boom") {
+		t.Fatalf("panic log lacks method name: %s", logs)
+	}
+	if strings.Contains(logs, "secret-stream-panic-value") {
+		t.Fatalf("panic log leaked panic value: %s", logs)
 	}
 }

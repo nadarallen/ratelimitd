@@ -977,30 +977,42 @@ func TestGRPCHealthFollowsBackend(t *testing.T) {
 	}
 }
 
-// The limits are advertised in the server's first HTTP/2 SETTINGS frame.
-func TestGRPCAdvertisedLimits(t *testing.T) {
-	srv, _, _, _ := startServer(t, panicLimiter{}, nil, nil, nil, time.Second)
-	c, err := net.Dial("tcp", srv.GRPCAddr())
+func dialHTTP2(t *testing.T, addr string) (net.Conn, []byte) {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.Close() }()
+	t.Cleanup(func() { _ = c.Close() })
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	// Client preface followed by an empty SETTINGS frame.
 	if _, err := io.WriteString(c, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00"); err != nil {
 		t.Fatal(err)
 	}
+	ft, payload := readHTTP2Frame(t, c)
+	if ft != 0x4 {
+		t.Fatalf("first frame type = %d, want SETTINGS", ft)
+	}
+	return c, payload
+}
+
+func readHTTP2Frame(t *testing.T, c net.Conn) (frameType byte, payload []byte) {
+	t.Helper()
 	header := make([]byte, 9)
 	if _, err := io.ReadFull(c, header); err != nil {
 		t.Fatal(err)
 	}
-	if header[3] != 0x4 {
-		t.Fatalf("first frame type = %d, want SETTINGS", header[3])
-	}
-	payload := make([]byte, int(header[0])<<16|int(header[1])<<8|int(header[2]))
+	payload = make([]byte, int(header[0])<<16|int(header[1])<<8|int(header[2]))
 	if _, err := io.ReadFull(c, payload); err != nil {
 		t.Fatal(err)
 	}
+	return header[3], payload
+}
+
+// The limits are advertised in the server's first HTTP/2 SETTINGS frame.
+func TestGRPCAdvertisedLimits(t *testing.T) {
+	srv, _, _, _ := startServer(t, panicLimiter{}, nil, nil, nil, time.Second)
+	_, payload := dialHTTP2(t, srv.GRPCAddr())
 	got := map[uint16]uint32{}
 	for ; len(payload) >= 6; payload = payload[6:] {
 		got[binary.BigEndian.Uint16(payload)] = binary.BigEndian.Uint32(payload[2:])
@@ -1009,5 +1021,92 @@ func TestGRPCAdvertisedLimits(t *testing.T) {
 	if got[maxConcurrentStreams] != grpcMaxConcurrentStreams || got[maxHeaderListSize] != grpcMaxHeaderListSize {
 		t.Fatalf("settings = %v, want streams %d and header list %d",
 			got, grpcMaxConcurrentStreams, grpcMaxHeaderListSize)
+	}
+}
+
+func TestStreamDrainDelay(t *testing.T) {
+	_, conn, cancel, done := startServer(t, panicLimiter{}, nil, nil, nil, 5*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+
+	stream, err := reflectionpb.NewServerReflectionClient(conn).ServerReflectionInfo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&reflectionpb.ServerReflectionRequest{
+		MessageRequest: &reflectionpb.ServerReflectionRequest_ListServices{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	cancel()
+	if _, err := stream.Recv(); err == nil {
+		t.Fatal("expected reflection stream to end on shutdown")
+	}
+	if elapsed := time.Since(start); elapsed < 50*time.Millisecond {
+		t.Fatalf("stream ended after %s, want >= 50ms (streamDrainDelay=%s)", elapsed, streamDrainDelay)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestGRPCMaxConnectionIdle(t *testing.T) {
+	prev := grpcMaxConnectionIdle
+	grpcMaxConnectionIdle = 40 * time.Millisecond
+	t.Cleanup(func() { grpcMaxConnectionIdle = prev })
+
+	srv, _, _, _ := startServer(t, panicLimiter{}, nil, nil, nil, time.Second)
+	c, _ := dialHTTP2(t, srv.GRPCAddr())
+	// Send SETTINGS ACK so the connection handshake is complete.
+	if _, err := c.Write([]byte{0, 0, 0, 0x4, 0x1, 0, 0, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetDeadline(time.Now().Add(time.Second))
+	for {
+		ft, payload := readHTTP2Frame(t, c)
+		if ft == 0x7 { // GOAWAY
+			if len(payload) < 8 || string(payload[8:]) != "max_idle" {
+				t.Fatalf("GOAWAY debug = %q, want max_idle", string(payload[8:]))
+			}
+			return
+		}
+	}
+}
+
+func TestGRPCKeepaliveRejectsFrequentPings(t *testing.T) {
+	srv, _, _, _ := startServer(t, panicLimiter{}, nil, nil, nil, time.Second)
+	c, _ := dialHTTP2(t, srv.GRPCAddr())
+
+	// Send 4 PING frames back-to-back (0ms apart, violating MinTime=10s).
+	// grpc-go allows maxPingStrikes=2 before sending GOAWAY(ENHANCE_YOUR_CALM).
+	ping := []byte{0, 0, 8, 0x6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}
+	for i := range 4 {
+		ping[16] = byte(i)
+		if _, err := c.Write(ping); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for {
+		ft, payload := readHTTP2Frame(t, c)
+		if ft != 0x7 { // wait for GOAWAY
+			continue
+		}
+		if len(payload) < 8 {
+			t.Fatalf("short GOAWAY payload: %d bytes", len(payload))
+		}
+		errCode := binary.BigEndian.Uint32(payload[4:8])
+		const enhanceYourCalm = 0xb
+		if errCode != enhanceYourCalm {
+			t.Fatalf("GOAWAY error code = %#x, want ENHANCE_YOUR_CALM (%#x)", errCode, enhanceYourCalm)
+		}
+		if debug := string(payload[8:]); debug != "too_many_pings" {
+			t.Fatalf("GOAWAY debug = %q, want too_many_pings", debug)
+		}
+		return
 	}
 }

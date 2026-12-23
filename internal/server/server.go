@@ -44,9 +44,11 @@ const (
 	// gRPC abuse limits. Not configurable.
 	grpcMaxConcurrentStreams = 250 // per connection
 	grpcMaxHeaderListSize    = http.DefaultMaxHeaderBytes
-	grpcMaxConnectionIdle    = 5 * time.Minute
 	grpcKeepaliveMinTime     = 10 * time.Second // fastest client ping allowed
 )
+
+// grpcMaxConnectionIdle is a var so tests can shorten it without waiting 5m.
+var grpcMaxConnectionIdle = 5 * time.Minute
 
 // Server hosts the ratelimitd HTTP and gRPC listeners.
 type Server struct {
@@ -191,7 +193,10 @@ func newWithLimiter(
 			grpcapi.UnaryRecover(logger),
 			grpcapi.UnaryAuth(cfg.Server.APIToken),
 		),
-		grpc.StreamInterceptor(drainStreams(drainingCtx)),
+		grpc.ChainStreamInterceptor(
+			grpcapi.StreamRecover(logger),
+			drainStreams(drainingCtx),
+		),
 	)
 	grpcapi.Register(grpcServer, checker)
 	healthpb.RegisterHealthServer(grpcServer, healthServer)

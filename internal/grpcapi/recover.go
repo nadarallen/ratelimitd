@@ -27,3 +27,21 @@ func UnaryRecover(logger *slog.Logger) grpc.UnaryServerInterceptor {
 		return handler(ctx, req)
 	}
 }
+
+// StreamRecover turns a panic in a stream handler into an Internal status. Only
+// the method name is logged: stream messages and the panic value may hold keys
+// or tokens.
+func StreamRecover(logger *slog.Logger) grpc.StreamServerInterceptor {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
+		defer func() {
+			if recover() != nil {
+				logger.Error("grpc stream panic recovered", "method", info.FullMethod)
+				err = status.Error(codes.Internal, "internal server error")
+			}
+		}()
+		return handler(srv, ss)
+	}
+}
