@@ -304,7 +304,7 @@ message CheckResponse {
 }
 ```
 Status codes: `InvalidArgument`, `NotFound` (policy), `Unauthenticated`, `Unavailable` (fail-closed),
-`DeadlineExceeded`. One exception to HTTP parity: a `key` (or `policy`) that is not valid UTF-8 is rejected by the
+`DeadlineExceeded` (raised by the caller's own gRPC deadline; a backend timeout follows `on_backend_error`). One exception to HTTP parity: a `key` (or `policy`) that is not valid UTF-8 is rejected by the
 protobuf runtime before the handler runs, so the client gets `Internal` (not `InvalidArgument`) and nothing reaches
 the store. Auth: metadata `authorization: Bearer <token>`. Also registers `grpc.health.v1.Health`
 (serving status follows `/readyz`) and server reflection.

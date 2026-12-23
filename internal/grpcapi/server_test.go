@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nadarallen/ratelimitd/clock"
 	ratelimitdv1 "github.com/nadarallen/ratelimitd/gen/ratelimitd/v1"
 	"github.com/nadarallen/ratelimitd/internal/httpapi"
 	"github.com/nadarallen/ratelimitd/internal/service"
@@ -195,37 +196,96 @@ func TestGRPCRejectsInvalidUTF8AndReplacementCharacter(t *testing.T) {
 }
 
 func TestHTTPAndGRPCAgree(t *testing.T) {
-	store := memory.New(memory.Options{SweepInterval: -1})
-	t.Cleanup(func() { _ = store.Close() })
-	checker := testChecker(t, store, false)
-	client := newBufconnClient(t, checker)
-	handler := httpapi.NewHandler(checker, nil, httpapi.Options{})
+	// A frozen clock makes both transports see the same instant.
+	fake := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	// A period that is not a whole number of milliseconds exercises rounding.
+	limits := map[string]ratelimit.Limit{
+		testPolicy: {Algorithm: ratelimit.TokenBucket, Rate: 7, Period: time.Minute, Burst: 3},
+	}
+	newStore := func() ratelimit.Limiter {
+		store := memory.New(memory.Options{SweepInterval: -1, Clock: fake})
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
 
-	for i := 0; i < 3; i++ {
-		httpReq := httptest.NewRequest(http.MethodPost, "/v1/check",
-			strings.NewReader(`{"policy":"burst1","key":"http-client"}`))
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpRec := httptest.NewRecorder()
-		handler.ServeHTTP(httpRec, httpReq)
-		if httpRec.Code != http.StatusOK {
-			t.Fatalf("HTTP status = %d, want 200", httpRec.Code)
-		}
-		var httpResult struct {
-			Allowed bool `json:"allowed"`
-		}
-		if err := json.Unmarshal(httpRec.Body.Bytes(), &httpResult); err != nil {
-			t.Fatalf("decode HTTP response: %v", err)
-		}
+	type decision struct {
+		Allowed      bool  `json:"allowed"`
+		Limit        int64 `json:"limit"`
+		Remaining    int64 `json:"remaining"`
+		RetryAfterMS int64 `json:"retry_after_ms"`
+		ResetAfterMS int64 `json:"reset_after_ms"`
+		Degraded     bool  `json:"degraded"`
+	}
+	ceilMS := func(d time.Duration) int64 {
+		return int64((d + time.Millisecond - 1) / time.Millisecond)
+	}
 
-		grpcResult, err := client.Check(context.Background(), &ratelimitdv1.CheckRequest{
-			Policy: testPolicy,
-			Key:    "grpc-client",
+	for name, limiter := range map[string]ratelimit.Limiter{
+		"healthy":   newStore(),
+		"fail open": errorLimiter{err: errors.New("backend failure")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checker := service.NewChecker(limits, limiter, true)
+			client := newBufconnClient(t, checker)
+			handler := httpapi.NewHandler(checker, nil, httpapi.Options{})
+
+			// Separate keys, same sequence: the fourth request is denied.
+			for i := 0; i < 4; i++ {
+				req := httptest.NewRequest(http.MethodPost, "/v1/check",
+					strings.NewReader(`{"policy":"burst1","key":"http-client"}`))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("HTTP status = %d, want 200", rec.Code)
+				}
+				var want decision
+				if err := json.Unmarshal(rec.Body.Bytes(), &want); err != nil {
+					t.Fatalf("decode HTTP response: %v", err)
+				}
+
+				res, err := client.Check(context.Background(),
+					&ratelimitdv1.CheckRequest{Policy: testPolicy, Key: "grpc-client"})
+				if err != nil {
+					t.Fatalf("gRPC Check: %v", err)
+				}
+				got := decision{
+					Allowed:      res.GetAllowed(),
+					Limit:        res.GetLimit(),
+					Remaining:    res.GetRemaining(),
+					RetryAfterMS: ceilMS(res.GetRetryAfter().AsDuration()),
+					ResetAfterMS: ceilMS(res.GetResetAfter().AsDuration()),
+					Degraded:     res.GetDegraded(),
+				}
+				if got != want {
+					t.Fatalf("request %d: gRPC %+v, HTTP %+v", i, got, want)
+				}
+			}
 		})
-		if err != nil {
-			t.Fatalf("gRPC Check: %v", err)
-		}
-		if grpcResult.GetAllowed() != httpResult.Allowed {
-			t.Fatalf("HTTP allowed=%v, gRPC allowed=%v at request %d", httpResult.Allowed, grpcResult.GetAllowed(), i)
-		}
+	}
+}
+
+func TestToStatusHidesInternalErrors(t *testing.T) {
+	got := status.Convert(toStatus(errors.New("dial 10.0.0.1: secret detail")))
+	if got.Code() != codes.Internal || got.Message() != "internal server error" {
+		t.Fatalf("status = %s %q, want generic Internal", got.Code(), got.Message())
+	}
+}
+
+// slowLimiter returns only once the request context ends.
+type slowLimiter struct{ errorLimiter }
+
+func (slowLimiter) Allow(ctx context.Context, _ string, _ ratelimit.Limit, _ int64) (ratelimit.Decision, error) {
+	<-ctx.Done()
+	return ratelimit.Decision{}, ctx.Err()
+}
+
+func TestGRPCCallerDeadline(t *testing.T) {
+	client := newBufconnClient(t, testChecker(t, slowLimiter{}, false))
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := client.Check(ctx, &ratelimitdv1.CheckRequest{Policy: testPolicy, Key: "k"})
+	if status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("status = %s, want DeadlineExceeded", status.Code(err))
 	}
 }

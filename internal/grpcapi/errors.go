@@ -1,7 +1,6 @@
 package grpcapi
 
 import (
-	"context"
 	"errors"
 
 	"github.com/nadarallen/ratelimitd/internal/service"
@@ -22,8 +21,6 @@ func toStatus(err error) error {
 		return status.Error(codes.InvalidArgument, "invalid limit")
 	case errors.Is(err, service.ErrUnavailable):
 		return status.Error(codes.Unavailable, "rate limiter backend unavailable")
-	case errors.Is(err, context.DeadlineExceeded):
-		return status.Error(codes.DeadlineExceeded, "request deadline exceeded")
 	default:
 		return status.Error(codes.Internal, "internal server error")
 	}
