@@ -264,7 +264,7 @@ round-trip exactly. Sliding log uses `ZREMRANGEBYSCORE key -inf (now-period)` in
 
 ## M3 — Config, service and HTTP (7 h)
 
-### - [ ] M3.1 Config loading (FR-09)
+### - [x] M3.1 Config loading (FR-09)
 **Files:** `internal/config/config.go`, `internal/config/config_test.go`, `internal/config/testdata/{valid,dup_policy,bad_algo,bad_name}.yaml`, `configs/ratelimitd.example.yaml`
 **Signatures:**
 ```go

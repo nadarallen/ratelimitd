@@ -1,0 +1,11 @@
+backend:
+  type: memory
+policies:
+  - name: dup
+    algorithm: gcra
+    rate: 10
+    period: 1s
+  - name: dup
+    algorithm: token_bucket
+    rate: 20
+    period: 1s

@@ -1,0 +1,32 @@
+server:
+  http_addr: ":8080"
+  grpc_addr: ":9090"
+  shutdown_timeout: 10s
+backend:
+  type: redis            # redis | memory
+  redis:
+    addr: "localhost:6379"
+    db: 0
+    timeout: 50ms
+    key_prefix: "rld"
+  memory:
+    max_keys: 1000000
+on_backend_error: allow  # allow (fail-open) | deny (fail-closed)
+log_level: info
+policies:
+  # Tip: GCRA rounds emission interval up to integer microseconds (ceil(period_us / rate)).
+  # Prefer token_bucket when period_us / rate is under about 100.
+  - name: api-default
+    algorithm: gcra
+    rate: 100
+    period: 1m
+    burst: 20
+  - name: login
+    algorithm: sliding_window_log
+    rate: 5
+    period: 15m
+  - name: uploads
+    algorithm: token_bucket
+    rate: 10
+    period: 1s
+    burst: 50
