@@ -929,3 +929,49 @@ func TestShutdownJoinsHandlersBeforeClosingBackend(t *testing.T) {
 		}
 	}
 }
+
+func TestGRPCHealthFollowsBackend(t *testing.T) {
+	var down atomic.Bool
+	ready := func(ctx context.Context) error {
+		if d, ok := ctx.Deadline(); !ok || time.Until(d) > healthCheckTimeout {
+			return errors.New("ping without the health check timeout")
+		}
+		if down.Load() {
+			return errors.New("backend unavailable")
+		}
+		return nil
+	}
+	_, conn, cancel, done := startServer(t, panicLimiter{}, ready, nil,
+		func(s *Server) { s.healthInterval = 5 * time.Millisecond }, 5*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+
+	var watches []healthpb.Health_WatchClient
+	for _, service := range []string{"", ratelimitdv1.RateLimitService_ServiceDesc.ServiceName} {
+		w, err := healthpb.NewHealthClient(conn).Watch(ctx, &healthpb.HealthCheckRequest{Service: service})
+		if err != nil {
+			t.Fatal(err)
+		}
+		watches = append(watches, w)
+	}
+	expect := func(step string, want healthpb.HealthCheckResponse_ServingStatus) {
+		t.Helper()
+		for i, w := range watches {
+			resp, err := w.Recv()
+			if err != nil || resp.GetStatus() != want {
+				t.Fatalf("%s: watch %d = %v, %v, want %s", step, i, resp, err, want)
+			}
+		}
+	}
+
+	expect("startup", healthpb.HealthCheckResponse_SERVING)
+	down.Store(true)
+	expect("ping fails", healthpb.HealthCheckResponse_NOT_SERVING)
+	down.Store(false)
+	expect("recovery", healthpb.HealthCheckResponse_SERVING)
+	cancel()
+	expect("shutdown", healthpb.HealthCheckResponse_NOT_SERVING)
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}

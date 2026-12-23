@@ -58,6 +58,8 @@ type Server struct {
 	httpInflight  *inflight
 	drainingCtx   context.Context
 	startDraining context.CancelFunc
+
+	healthInterval time.Duration // healthCheckInterval, shortened in tests
 }
 
 // New validates cfg, initializes the configured backend, constructs the
@@ -197,6 +199,8 @@ func newWithLimiter(
 		httpInflight:  httpInflight,
 		drainingCtx:   drainingCtx,
 		startDraining: startDraining,
+
+		healthInterval: healthCheckInterval,
 	}, nil
 }
 
@@ -324,7 +328,7 @@ func (s *Server) shutdown() error {
 }
 
 func (s *Server) monitorHealth(ctx context.Context) {
-	ticker := time.NewTicker(healthCheckInterval)
+	ticker := time.NewTicker(s.healthInterval)
 	defer ticker.Stop()
 	for {
 		select {
