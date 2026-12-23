@@ -355,6 +355,9 @@ Never label by key (unbounded cardinality). Policy names are bounded by config.
   after all handlers return (waited for up to 500 ms more; otherwise it is left to process exit).
 - Keep `shutdown_timeout` below the container's stop grace period (`docker stop` and Compose default to 10 s, equal
   to the default `shutdown_timeout`), leaving at least a second of margin, or SIGKILL can arrive first.
+- Readiness follows the backend ping even under `on_backend_error: allow`: a Redis outage turns `/readyz` to 503 and
+  gRPC health to `NOT_SERVING` on every replica, so a health-gated load balancer stops sending traffic and fail-open
+  never takes effect for callers behind it. Gate on `/healthz` (liveness) if fail-open must hold.
 - Startup fails fast on invalid config or (in `redis` mode) if scripts cannot be loaded.
 
 ## 10. Security model

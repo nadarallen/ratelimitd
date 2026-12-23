@@ -1,4 +1,4 @@
-// Command ratelimitd runs the rate-limiting HTTP service.
+// Command ratelimitd runs the rate-limiting HTTP and gRPC service.
 package main
 
 import (
