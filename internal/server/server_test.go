@@ -637,3 +637,93 @@ func TestServerRedisUnavailableAtStartup(t *testing.T) {
 		t.Fatal("expected New to fail when Redis is unavailable")
 	}
 }
+
+// panicLimiter panics for the key "boom" and allows everything else.
+type panicLimiter struct{}
+
+func (panicLimiter) Allow(_ context.Context, key string, limit ratelimit.Limit, _ int64) (ratelimit.Decision, error) {
+	if strings.HasSuffix(key, "boom") {
+		panic("panic-value " + key)
+	}
+	return ratelimit.Decision{Allowed: true, Limit: limit.Capacity()}, nil
+}
+
+func (panicLimiter) Close() error { return nil }
+
+// startServer runs a memory-config server around l and returns a connected
+// client. cancel starts shutdown; done receives Run's result.
+func startServer(t *testing.T, l ratelimit.Limiter, ready func(context.Context) error, logger *slog.Logger,
+	setup func(*Server), timeout time.Duration,
+) (srv *Server, conn *grpc.ClientConn, cancel context.CancelFunc, done chan error) {
+	t.Helper()
+	cfg := testMemoryConfig()
+	cfg.Server.ShutdownTimeout = timeout
+	limits, err := cfg.Limits()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
+	}
+	srv, err = newWithLimiter(cfg, limits, logger, l, ready, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setup != nil {
+		setup(srv)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done = make(chan error, 1)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		done <- srv.Run(ctx)
+	}()
+	conn, err = grpc.NewClient("passthrough:///"+srv.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = conn.Close()
+		<-stopped
+	})
+	return srv, conn, cancel, done
+}
+
+func TestGRPCPanicRecovered(t *testing.T) {
+	var logBuf bytes.Buffer
+	srv, conn, cancel, done := startServer(t, panicLimiter{}, nil,
+		slog.New(slog.NewJSONHandler(&logBuf, nil)), nil, time.Second)
+	client := ratelimitdv1.NewRateLimitServiceClient(conn)
+	ctx := context.Background()
+
+	_, err := client.Check(ctx, &ratelimitdv1.CheckRequest{Policy: "burst2", Key: "secret-boom"})
+	if status.Code(err) != codes.Internal || status.Convert(err).Message() != "internal server error" {
+		t.Fatalf("error = %v, want generic Internal", err)
+	}
+
+	if _, err := client.Check(ctx, &ratelimitdv1.CheckRequest{Policy: "burst2", Key: "ok"}); err != nil {
+		t.Fatalf("gRPC after panic: %v", err)
+	}
+	resp, err := doCheckRequest(ctx, srv.HTTPAddr(), `{"policy":"burst2","key":"ok"}`)
+	if err != nil {
+		t.Fatalf("HTTP after panic: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP after panic status = %d, want 200", resp.StatusCode)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "/ratelimitd.v1.RateLimitService/Check") {
+		t.Fatalf("panic log lacks the method: %s", logs)
+	}
+	if strings.Contains(logs, "secret-boom") || strings.Contains(logs, "panic-value") {
+		t.Fatalf("panic log leaks the request or panic value: %s", logs)
+	}
+}

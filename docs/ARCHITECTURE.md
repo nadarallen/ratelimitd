@@ -343,7 +343,8 @@ Never label by key (unbounded cardinality). Policy names are bounded by config.
 - Redis errors, timeouts and `NOSCRIPT` after the fallback all become `ErrBackend` (wrapping the cause).
   Each call uses `context.WithTimeout(ctx, opts.Timeout)`.
 - Service maps errors to HTTP/gRPC codes in exactly one function per transport (`toHTTP`, `toStatus`).
-- Panics in handlers are recovered by middleware/interceptor → 500/`Internal`, logged with a stack at `error`.
+- Panics in handlers are recovered by middleware/interceptor → 500/`Internal`, logged at `error`. HTTP logs the
+  stack; the gRPC unary interceptor logs only the method name. Neither logs the request or the panic value.
 - Startup fails fast on invalid config or (in `redis` mode) if scripts cannot be loaded.
 
 ## 10. Security model

@@ -160,7 +160,10 @@ func newWithLimiter(
 	setHealthStatus(healthServer, healthpb.HealthCheckResponse_NOT_SERVING)
 	grpcServer := grpc.NewServer(
 		grpc.MaxRecvMsgSize(4096),
-		grpc.UnaryInterceptor(grpcapi.UnaryAuth(cfg.Server.APIToken)),
+		grpc.ChainUnaryInterceptor(
+			grpcapi.UnaryRecover(logger),
+			grpcapi.UnaryAuth(cfg.Server.APIToken),
+		),
 	)
 	grpcapi.Register(grpcServer, checker)
 	healthpb.RegisterHealthServer(grpcServer, healthServer)
