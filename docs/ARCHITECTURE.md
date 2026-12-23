@@ -304,7 +304,9 @@ message CheckResponse {
 }
 ```
 Status codes: `InvalidArgument`, `NotFound` (policy), `Unauthenticated`, `Unavailable` (fail-closed),
-`DeadlineExceeded`. Auth: metadata `authorization: Bearer <token>`. Also registers `grpc.health.v1.Health`
+`DeadlineExceeded`. One exception to HTTP parity: a `key` (or `policy`) that is not valid UTF-8 is rejected by the
+protobuf runtime before the handler runs, so the client gets `Internal` (not `InvalidArgument`) and nothing reaches
+the store. Auth: metadata `authorization: Bearer <token>`. Also registers `grpc.health.v1.Health`
 (serving status follows `/readyz`) and server reflection.
 
 ### 7.3 Envoy external rate limit (stretch, ST-01)

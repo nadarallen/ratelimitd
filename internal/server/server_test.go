@@ -727,3 +727,45 @@ func TestGRPCPanicRecovered(t *testing.T) {
 		t.Fatalf("panic log leaks the request or panic value: %s", logs)
 	}
 }
+
+// rawCodec sends pre-encoded bytes, bypassing protobuf's UTF-8 validation.
+type rawCodec struct{}
+
+func (rawCodec) Marshal(v any) ([]byte, error) { return v.([]byte), nil }
+func (rawCodec) Unmarshal([]byte, any) error   { return nil }
+func (rawCodec) Name() string                  { return "proto" }
+
+type countingLimiter struct {
+	panicLimiter
+	calls atomic.Int64
+}
+
+func (c *countingLimiter) Allow(ctx context.Context, key string, l ratelimit.Limit, n int64) (ratelimit.Decision, error) {
+	c.calls.Add(1)
+	return c.panicLimiter.Allow(ctx, key, l, n)
+}
+
+// The protobuf runtime rejects invalid UTF-8 before the handler runs
+// (ARCHITECTURE §7.2).
+func TestGRPCInvalidUTF8OnWire(t *testing.T) {
+	limiter := &countingLimiter{}
+	_, conn, _, _ := startServer(t, limiter, nil, nil, nil, time.Second)
+
+	send := func(key byte) error {
+		body := append([]byte{0x0a, 6}, "burst2"...) // field 1: policy
+		body = append(body, 0x12, 1, key)            // field 2: key
+		return conn.Invoke(context.Background(), ratelimitdv1.RateLimitService_Check_FullMethodName,
+			body, &struct{}{}, grpc.ForceCodec(rawCodec{}))
+	}
+
+	if err := send(0xff); status.Code(err) != codes.Internal {
+		t.Fatalf("invalid UTF-8 status = %s, want Internal", status.Code(err))
+	}
+	if n := limiter.calls.Load(); n != 0 {
+		t.Fatalf("store called %d times for an invalid UTF-8 key, want 0", n)
+	}
+	// Control: the same encoding with a valid key does reach the store.
+	if err := send('a'); err != nil || limiter.calls.Load() != 1 {
+		t.Fatalf("control: err = %v, store calls = %d, want nil and 1", err, limiter.calls.Load())
+	}
+}
