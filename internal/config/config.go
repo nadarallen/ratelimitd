@@ -19,7 +19,7 @@ import (
 const (
 	defaultHTTPAddr        = ":8080"
 	defaultGRPCAddr        = ":9090"
-	defaultShutdownTimeout = 10 * time.Second
+	defaultShutdownTimeout = 8 * time.Second // below Docker's default 10 s stop grace period
 	defaultBackendType     = "redis"
 	defaultRedisAddr       = "localhost:6379"
 	defaultRedisTimeout    = 50 * time.Millisecond

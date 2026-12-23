@@ -42,8 +42,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Server.GRPCAddr != ":9090" {
 		t.Errorf("GRPCAddr = %q, want :9090", cfg.Server.GRPCAddr)
 	}
-	if cfg.Server.ShutdownTimeout != 10*time.Second {
-		t.Errorf("ShutdownTimeout = %s, want 10s", cfg.Server.ShutdownTimeout)
+	if cfg.Server.ShutdownTimeout != 8*time.Second {
+		t.Errorf("ShutdownTimeout = %s, want 8s", cfg.Server.ShutdownTimeout)
 	}
 	if cfg.Backend.Redis.Timeout != 50*time.Millisecond {
 		t.Errorf("Redis.Timeout = %s, want 50ms", cfg.Backend.Redis.Timeout)

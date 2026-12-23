@@ -217,7 +217,7 @@ deterministic. Miniredis TTLs are advanced with `mr.FastForward` in step with th
 server:
   http_addr: ":8080"
   grpc_addr: ":9090"
-  shutdown_timeout: 10s
+  shutdown_timeout: 8s
 backend:
   type: redis            # redis | memory
   redis:
@@ -353,8 +353,8 @@ Never label by key (unbounded cardinality). Policy names are bounded by config.
   `shutdown_timeout`, and streaming RPCs (health `Watch`, reflection) are ended after 100 ms so they cannot hold it.
   Work still running at the timeout is force-stopped, logged and returned as an error. The backend is closed only
   after all handlers return (waited for up to 500 ms more; otherwise it is left to process exit).
-- Keep `shutdown_timeout` below the container's stop grace period (`docker stop` and Compose default to 10 s, equal
-  to the default `shutdown_timeout`), leaving at least a second of margin, or SIGKILL can arrive first.
+- Keep `shutdown_timeout` below the container's stop grace period (`docker stop` and Compose default to 10 s; the
+  default `shutdown_timeout` is 8 s), leaving at least a second of margin, or SIGKILL can arrive first.
 - Readiness follows the backend ping even under `on_backend_error: allow`: a Redis outage turns `/readyz` to 503 and
   gRPC health to `NOT_SERVING` on every replica, so a health-gated load balancer stops sending traffic and fail-open
   never takes effect for callers behind it. Gate on `/healthz` (liveness) if fail-open must hold.
