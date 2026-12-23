@@ -11,13 +11,20 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 
+	ratelimitdv1 "github.com/nadarallen/ratelimitd/gen/ratelimitd/v1"
 	"github.com/nadarallen/ratelimitd/internal/config"
 	"github.com/nadarallen/ratelimitd/ratelimit"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 )
 
 func testMemoryConfig() *config.Config {
@@ -81,6 +88,15 @@ func TestServerEndToEndMemory(t *testing.T) {
 		}
 	})
 
+	conn, err := grpc.NewClient(
+		"passthrough:///"+srv.GRPCAddr(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
 	wantAllowed := []bool{true, true, false}
 	for i, want := range wantAllowed {
 		resp, err := doCheckRequest(ctx, srv.HTTPAddr(), `{"policy":"burst2","key":"client:1"}`)
@@ -103,8 +119,173 @@ func TestServerEndToEndMemory(t *testing.T) {
 		}
 	}
 
+	grpcClient := ratelimitdv1.NewRateLimitServiceClient(conn)
+	for i, want := range []bool{true, true, false} {
+		resp, err := grpcClient.Check(ctx, &ratelimitdv1.CheckRequest{
+			Policy: "burst2",
+			Key:    "grpc-client:1",
+		})
+		if err != nil {
+			t.Fatalf("gRPC req %d: %v", i, err)
+		}
+		if resp.GetAllowed() != want {
+			t.Fatalf("gRPC req %d allowed = %v, want %v", i, resp.GetAllowed(), want)
+		}
+		if i == 2 && resp.GetRetryAfter().AsDuration() <= 0 {
+			t.Fatalf("denied gRPC response retry_after = %s, want positive duration", resp.GetRetryAfter().AsDuration())
+		}
+	}
+	healthResp, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{
+		Service: ratelimitdv1.RateLimitService_ServiceDesc.ServiceName,
+	})
+	if err != nil {
+		t.Fatalf("gRPC health Check: %v", err)
+	}
+	if healthResp.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("gRPC health status = %s, want SERVING", healthResp.GetStatus())
+	}
+	_, err = grpcClient.Check(ctx, &ratelimitdv1.CheckRequest{
+		Policy: "burst2",
+		Key:    strings.Repeat("x", 4096),
+	})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("oversized gRPC message status = %s, want %s", status.Code(err), codes.ResourceExhausted)
+	}
+
 	if strings.Contains(logBuf.String(), `"auth_enabled":true`) {
 		t.Fatalf("startup log must not report auth_enabled:true: %s", logBuf.String())
+	}
+}
+
+func TestGRPCHealth(t *testing.T) {
+	cfg := testMemoryConfig()
+	limits, err := cfg.Limits()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	blocker := &blockingLimiter{entered: make(chan struct{}), release: make(chan struct{})}
+	close(blocker.release)
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	ready := func(context.Context) error {
+		if unavailable.Load() {
+			return errors.New("backend unavailable")
+		}
+		return nil
+	}
+	srv, err := newWithLimiter(cfg, limits, slog.New(slog.NewJSONHandler(io.Discard, nil)), blocker, ready, nil)
+	if err != nil {
+		t.Fatalf("newWithLimiter: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- srv.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-runErrCh; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	}()
+
+	conn, err := grpc.NewClient(
+		"passthrough:///"+srv.GRPCAddr(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	client := healthpb.NewHealthClient(conn)
+	req := &healthpb.HealthCheckRequest{Service: ratelimitdv1.RateLimitService_ServiceDesc.ServiceName}
+	resp, err := client.Check(ctx, req)
+	if err != nil {
+		t.Fatalf("health Check while backend is unavailable: %v", err)
+	}
+	if resp.GetStatus() != healthpb.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("health status = %s, want NOT_SERVING", resp.GetStatus())
+	}
+
+	unavailable.Store(false)
+	srv.updateHealth(context.Background())
+	resp, err = client.Check(ctx, req)
+	if err != nil {
+		t.Fatalf("health Check after backend recovers: %v", err)
+	}
+	if resp.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("health status = %s, want SERVING", resp.GetStatus())
+	}
+}
+
+func TestGRPCGracefulStopTimeoutStopsRPC(t *testing.T) {
+	cfg := testMemoryConfig()
+	cfg.Server.ShutdownTimeout = 100 * time.Millisecond
+	limits, err := cfg.Limits()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	finished := make(chan struct{})
+	blocker := &blockingLimiter{
+		entered:  make(chan struct{}),
+		release:  make(chan struct{}),
+		finished: finished,
+	}
+	t.Cleanup(func() {
+		close(blocker.release)
+		select {
+		case <-finished:
+		case <-time.After(time.Second):
+			t.Error("active handler did not exit after releasing the limiter")
+		}
+	})
+	srv, err := newWithLimiter(cfg, limits, slog.New(slog.NewJSONHandler(io.Discard, nil)), blocker, nil, nil)
+	if err != nil {
+		t.Fatalf("newWithLimiter: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- srv.Run(ctx) }()
+	defer cancel()
+
+	conn, err := grpc.NewClient(
+		"passthrough:///"+srv.GRPCAddr(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	rpcDone := make(chan error, 1)
+	go func() {
+		_, err := ratelimitdv1.NewRateLimitServiceClient(conn).Check(
+			context.Background(),
+			&ratelimitdv1.CheckRequest{Policy: "burst2", Key: "blocked"},
+		)
+		rpcDone <- err
+	}()
+	<-blocker.entered
+	cancel()
+
+	select {
+	case err := <-runErrCh:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run did not stop the active gRPC call after shutdown timeout")
+	}
+	select {
+	case err := <-rpcDone:
+		if err == nil {
+			t.Fatal("active gRPC call succeeded after forced shutdown")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("active gRPC call did not finish after forced shutdown")
 	}
 }
 
@@ -148,12 +329,16 @@ func TestServerRejectsAPIToken(t *testing.T) {
 }
 
 type blockingLimiter struct {
-	once    sync.Once
-	entered chan struct{}
-	release chan struct{}
+	once     sync.Once
+	entered  chan struct{}
+	release  chan struct{}
+	finished chan struct{}
 }
 
 func (b *blockingLimiter) Allow(_ context.Context, _ string, limit ratelimit.Limit, _ int64) (ratelimit.Decision, error) {
+	if b.finished != nil {
+		defer close(b.finished)
+	}
 	b.once.Do(func() { close(b.entered) })
 	<-b.release
 	return ratelimit.Decision{

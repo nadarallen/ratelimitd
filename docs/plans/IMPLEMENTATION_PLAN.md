@@ -343,7 +343,7 @@ func (s *Server) HTTPAddr() string                                     // actual
 **Acceptance:** `buf lint && make proto && go build ./gen/... && git diff --exit-code gen/`
 **Done when:** generated code is committed and regenerating produces no diff.
 
-### - [ ] M4.2 gRPC server (FR-11)
+### - [x] M4.2 gRPC server (FR-11)
 **Files:** `internal/grpcapi/server.go`, `internal/grpcapi/errors.go`, `internal/grpcapi/server_test.go`; wire into `internal/server`
 **Signatures:**
 ```go
@@ -358,7 +358,7 @@ Health service (`grpc/health`) and reflection registered in `internal/server`; h
 - `TestGRPCHealth` — `Check` returns `SERVING` with a healthy stub, `NOT_SERVING` when ping fails.
 - `TestHTTPAndGRPCAgree` — same sequence through both transports on a shared memory store yields identical decisions.
 **Acceptance:** `go test -race ./internal/grpcapi/ ./internal/server/`
-**Done when:** tests pass; `grpcurl -plaintext localhost:9090 ratelimitd.v1.RateLimitService/Check` works against a running server.
+**Done when:** bufconn tests pass and a real loopback listener started by `server.Run` answers gRPC requests; no grpcurl dependency.
 
 ---
 
