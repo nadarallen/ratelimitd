@@ -4,6 +4,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -49,8 +51,9 @@ func NewChecker(policies map[string]ratelimit.Limit, l ratelimit.Limiter, failOp
 	}
 }
 
-// Check resolves r.Policy, namespaces r.Key as "{policy}:{key}", and calls the
-// underlying Limiter, applying fail-open or fail-closed policy on backend errors.
+// Check resolves r.Policy, namespaces r.Key (using "{policy}:{key}" up to
+// ratelimit.MaxKeyLen bytes and "{policy}#{sha256(key)}" beyond), and calls
+// the underlying Limiter, applying fail-open or fail-closed policy on backend errors.
 func (c *Checker) Check(ctx context.Context, r CheckRequest) (CheckResult, error) {
 	limit, ok := c.policies[r.Policy]
 	if !ok {
@@ -66,6 +69,10 @@ func (c *Checker) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 	}
 
 	storeKey := r.Policy + ":" + r.Key
+	if len(storeKey) > ratelimit.MaxKeyLen {
+		sum := sha256.Sum256([]byte(r.Key))
+		storeKey = r.Policy + "#" + hex.EncodeToString(sum[:])
+	}
 	dec, err := c.limiter.Allow(ctx, storeKey, limit, cost)
 	if err != nil {
 		if errors.Is(err, ratelimit.ErrInvalidKey) ||

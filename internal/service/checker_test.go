@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nadarallen/ratelimitd/ratelimit"
+	"github.com/nadarallen/ratelimitd/ratelimit/memory"
 )
 
 type stubLimiter struct {
@@ -110,5 +114,64 @@ func TestCheckInvalidCostPassesThrough(t *testing.T) {
 	_, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: "user:42", Cost: -1})
 	if !errors.Is(err, ratelimit.ErrInvalidCost) {
 		t.Fatalf("got err=%v, want ErrInvalidCost", err)
+	}
+}
+
+func TestCheckLongKeyHashed(t *testing.T) {
+	stub := &stubLimiter{
+		dec: ratelimit.Decision{Allowed: true, Limit: 20, Remaining: 19},
+	}
+	c := NewChecker(testPolicies(), stub, true)
+
+	// "api-default:" is 12 bytes, so 244-byte key hits the 256-byte cap unhashed.
+	exactKey := strings.Repeat("a", ratelimit.MaxKeyLen-len("api-default:"))
+	if _, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: exactKey, Cost: 1}); err != nil {
+		t.Fatalf("Check exact 256-byte store key: %v", err)
+	}
+	if stub.gotKey != "api-default:"+exactKey {
+		t.Fatalf("gotKey = %q, want unhashed prefixed key", stub.gotKey)
+	}
+
+	// 245-byte key pushes "{policy}:{key}" to 257 bytes -> hashed.
+	longKey := strings.Repeat("a", ratelimit.MaxKeyLen-len("api-default:")+1)
+	if _, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: longKey, Cost: 1}); err != nil {
+		t.Fatalf("Check over-long store key: %v", err)
+	}
+	sum := sha256.Sum256([]byte(longKey))
+	want := "api-default#" + hex.EncodeToString(sum[:])
+	if stub.gotKey != want {
+		t.Fatalf("gotKey = %q, want %q", stub.gotKey, want)
+	}
+}
+
+func TestCheckLongKeysSharedPrefixSeparateBuckets(t *testing.T) {
+	mem := memory.New(memory.Options{SweepInterval: -1})
+	t.Cleanup(func() { _ = mem.Close() })
+
+	policies := map[string]ratelimit.Limit{
+		"api-default": {
+			Algorithm: ratelimit.TokenBucket,
+			Rate:      1,
+			Period:    time.Minute,
+			Burst:     1,
+		},
+	}
+	c := NewChecker(policies, mem, false)
+
+	prefix := strings.Repeat("p", 200)
+	key1 := prefix + strings.Repeat("a", 56)
+	key2 := prefix + strings.Repeat("b", 56)
+
+	r1, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: key1, Cost: 1})
+	if err != nil || !r1.Allowed {
+		t.Fatalf("first key1 check = %+v, err=%v; want allowed", r1, err)
+	}
+	r1Again, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: key1, Cost: 1})
+	if err != nil || r1Again.Allowed {
+		t.Fatalf("second key1 check = %+v, err=%v; want denied", r1Again, err)
+	}
+	r2, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: key2, Cost: 1})
+	if err != nil || !r2.Allowed {
+		t.Fatalf("first key2 check = %+v, err=%v; want allowed (separate bucket)", r2, err)
 	}
 }
