@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -973,5 +974,40 @@ func TestGRPCHealthFollowsBackend(t *testing.T) {
 	expect("shutdown", healthpb.HealthCheckResponse_NOT_SERVING)
 	if err := <-done; err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+}
+
+// The limits are advertised in the server's first HTTP/2 SETTINGS frame.
+func TestGRPCAdvertisedLimits(t *testing.T) {
+	srv, _, _, _ := startServer(t, panicLimiter{}, nil, nil, nil, time.Second)
+	c, err := net.Dial("tcp", srv.GRPCAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	// Client preface followed by an empty SETTINGS frame.
+	if _, err := io.WriteString(c, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00"); err != nil {
+		t.Fatal(err)
+	}
+	header := make([]byte, 9)
+	if _, err := io.ReadFull(c, header); err != nil {
+		t.Fatal(err)
+	}
+	if header[3] != 0x4 {
+		t.Fatalf("first frame type = %d, want SETTINGS", header[3])
+	}
+	payload := make([]byte, int(header[0])<<16|int(header[1])<<8|int(header[2]))
+	if _, err := io.ReadFull(c, payload); err != nil {
+		t.Fatal(err)
+	}
+	got := map[uint16]uint32{}
+	for ; len(payload) >= 6; payload = payload[6:] {
+		got[binary.BigEndian.Uint16(payload)] = binary.BigEndian.Uint32(payload[2:])
+	}
+	const maxConcurrentStreams, maxHeaderListSize = 0x3, 0x6
+	if got[maxConcurrentStreams] != grpcMaxConcurrentStreams || got[maxHeaderListSize] != grpcMaxHeaderListSize {
+		t.Fatalf("settings = %v, want streams %d and header list %d",
+			got, grpcMaxConcurrentStreams, grpcMaxHeaderListSize)
 	}
 }

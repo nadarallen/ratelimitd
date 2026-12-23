@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc"
 	grpc_health "google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 )
 
@@ -39,6 +40,12 @@ const (
 	streamDrainDelay = 100 * time.Millisecond
 	// handlerJoinTimeout bounds the wait for handlers after a forced stop.
 	handlerJoinTimeout = 500 * time.Millisecond
+
+	// gRPC abuse limits. Not configurable.
+	grpcMaxConcurrentStreams = 250 // per connection
+	grpcMaxHeaderListSize    = http.DefaultMaxHeaderBytes
+	grpcMaxConnectionIdle    = 5 * time.Minute
+	grpcKeepaliveMinTime     = 10 * time.Second // fastest client ping allowed
 )
 
 // Server hosts the ratelimitd HTTP and gRPC listeners.
@@ -173,6 +180,13 @@ func newWithLimiter(
 	drainingCtx, startDraining := context.WithCancel(context.Background())
 	grpcServer := grpc.NewServer(
 		grpc.MaxRecvMsgSize(4096),
+		grpc.MaxConcurrentStreams(grpcMaxConcurrentStreams),
+		grpc.MaxHeaderListSize(grpcMaxHeaderListSize),
+		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: grpcMaxConnectionIdle}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             grpcKeepaliveMinTime,
+			PermitWithoutStream: true,
+		}),
 		grpc.ChainUnaryInterceptor(
 			grpcapi.UnaryRecover(logger),
 			grpcapi.UnaryAuth(cfg.Server.APIToken),

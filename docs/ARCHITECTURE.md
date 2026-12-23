@@ -308,6 +308,8 @@ Status codes: `InvalidArgument`, `NotFound` (policy), `Unauthenticated`, `Unavai
 protobuf runtime before the handler runs, so the client gets `Internal` (not `InvalidArgument`) and nothing reaches
 the store. Auth: metadata `authorization: Bearer <token>`. Also registers `grpc.health.v1.Health`
 (serving status follows `/readyz`) and server reflection.
+Fixed server limits: received message 4 KiB, header list 1 MiB, 250 concurrent streams per connection, idle
+connections closed after 5 min, client keepalive pings no more often than every 10 s (allowed without streams).
 
 ### 7.3 Envoy external rate limit (stretch, ST-01)
 Implements `envoy.service.ratelimit.v3.RateLimitService/ShouldRateLimit` on the same gRPC server.
