@@ -350,7 +350,8 @@ Never label by key (unbounded cardinality). Policy names are bounded by config.
 - Panics in handlers are recovered by middleware/interceptor → 500/`Internal`, logged at `error`. HTTP logs the
   stack; the gRPC unary interceptor logs only the method name. Neither logs the request or the panic value.
 - Shutdown order: health goes `NOT_SERVING` (`health.Server.Shutdown`), both transports drain within
-  `shutdown_timeout`, and streaming RPCs (health `Watch`, reflection) are ended after 100 ms so they cannot hold it.
+  `shutdown_timeout`, and streaming RPCs (health `Watch`, reflection) are ended after 100 ms. A stream client
+  that stops reading can still hold shutdown until the force-stop at `shutdown_timeout`, which then returns an error.
   Work still running at the timeout is force-stopped, logged and returned as an error. The backend is closed only
   after all handlers return (waited for up to 500 ms more; otherwise it is left to process exit).
 - Keep `shutdown_timeout` below the container's stop grace period (`docker stop` and Compose default to 10 s; the

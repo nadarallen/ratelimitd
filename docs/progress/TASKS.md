@@ -28,3 +28,8 @@
 | M6 Packaging, load tests | todo | |
 | M7 CI and release | todo | |
 | M8 Benchmarks, demo, README | todo | |
+
+## M4 re-review follow-ups (accepted, for M5 or later)
+- Streaming RPCs (health Watch, reflection) have no panic recovery; add a stream recovery interceptor in M5 with the auth work.
+- Test gaps: streamDrainDelay=0 and a removed MaxConnectionIdle are not caught; keepalive enforcement is untested.
+- Fix the klauspost/compress CVE in M5.
