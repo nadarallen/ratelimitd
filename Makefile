@@ -1,11 +1,13 @@
 GOPATH_BIN := $(shell go env GOPATH)/bin
 export PATH := $(GOPATH_BIN):$(PATH)
+PROTOC_GEN_GO_VERSION := v1.36.12
+PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 # Skip the race detector's 1s sleep at process exit; does not change test semantics.
 export GORACE ?= atexit_sleep_ms=0
 
 PKGS = $(shell go list ./... 2>/dev/null)
 
-.PHONY: vet test test-integration lint proto cover bench check run docker
+.PHONY: vet test test-integration lint proto proto-tools cover bench check run docker
 
 vet:
 	@if [ -n "$(PKGS)" ]; then go vet ./...; fi
@@ -21,6 +23,10 @@ lint:
 
 proto:
 	buf generate
+
+proto-tools:
+	go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 
 cover:
 	@if [ -n "$(PKGS)" ]; then go test -race -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -n 1; fi

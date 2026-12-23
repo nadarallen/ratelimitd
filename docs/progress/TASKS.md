@@ -23,7 +23,7 @@
 | M1 Core library | done | merged; review docs/progress/reviews/m1-core-library.md. Fix-up S4 + nits done by a Claude subagent (one-off, Antigravity quota exhausted; user approved) |
 | M2 Redis backend | done | merged; review docs/progress/reviews/m2-redis-backend.md |
 | M3 Config, service, HTTP | done | implemented on t3/ratelimitd-m3 (pending coordinator review) |
-| M4 gRPC API | todo | |
+| M4 gRPC API | in progress | t3/ratelimitd-m4; M4.1 proto and generation done |
 | M5 Observability, auth, fail mode | todo | |
 | M6 Packaging, load tests | todo | |
 | M7 CI and release | todo | |

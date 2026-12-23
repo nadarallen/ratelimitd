@@ -335,7 +335,7 @@ func (s *Server) HTTPAddr() string                                     // actual
 
 ## M4 — gRPC API (4 h)
 
-### - [ ] M4.1 Proto and code generation (FR-11)
+### - [x] M4.1 Proto and code generation (FR-11)
 **Files:** `api/proto/ratelimitd/v1/ratelimit.proto`, `buf.yaml`, `buf.gen.yaml`, `gen/ratelimitd/v1/*.pb.go`
 **Behaviour:** proto exactly as ARCHITECTURE §7.2. `buf.gen.yaml` uses local plugins `protoc-gen-go` and
 `protoc-gen-go-grpc` (installed with `go install`, versions pinned in the Makefile), `paths=source_relative`, out `gen`.
