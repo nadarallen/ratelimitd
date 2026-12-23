@@ -34,6 +34,11 @@ const (
 	httpIdleTimeout       = 60 * time.Second
 	healthCheckTimeout    = 200 * time.Millisecond
 	healthCheckInterval   = time.Second
+	// streamDrainDelay lets Watch clients receive NOT_SERVING before their
+	// stream is ended.
+	streamDrainDelay = 100 * time.Millisecond
+	// handlerJoinTimeout bounds the wait for handlers after a forced stop.
+	handlerJoinTimeout = 500 * time.Millisecond
 )
 
 // Server hosts the ratelimitd HTTP and gRPC listeners.
@@ -49,6 +54,10 @@ type Server struct {
 	grpcHealth  *grpc_health.Server
 	grpcLn      net.Listener
 	closeClient func() error
+
+	httpInflight  *inflight
+	drainingCtx   context.Context
+	startDraining context.CancelFunc
 }
 
 // New validates cfg, initializes the configured backend, constructs the
@@ -148,8 +157,9 @@ func newWithLimiter(
 		return nil, fmt.Errorf("server: listen grpc %q: %w", cfg.Server.GRPCAddr, err)
 	}
 
+	httpInflight := newInflight()
 	httpServer := &http.Server{
-		Handler:           httpHandler,
+		Handler:           httpInflight.wrap(httpHandler),
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		ReadTimeout:       httpReadTimeout,
 		WriteTimeout:      httpWriteTimeout,
@@ -158,12 +168,14 @@ func newWithLimiter(
 
 	healthServer := grpc_health.NewServer()
 	setHealthStatus(healthServer, healthpb.HealthCheckResponse_NOT_SERVING)
+	drainingCtx, startDraining := context.WithCancel(context.Background())
 	grpcServer := grpc.NewServer(
 		grpc.MaxRecvMsgSize(4096),
 		grpc.ChainUnaryInterceptor(
 			grpcapi.UnaryRecover(logger),
 			grpcapi.UnaryAuth(cfg.Server.APIToken),
 		),
+		grpc.StreamInterceptor(drainStreams(drainingCtx)),
 	)
 	grpcapi.Register(grpcServer, checker)
 	healthpb.RegisterHealthServer(grpcServer, healthServer)
@@ -181,6 +193,10 @@ func newWithLimiter(
 		grpcHealth:  healthServer,
 		grpcLn:      grpcLn,
 		closeClient: closeClient,
+
+		httpInflight:  httpInflight,
+		drainingCtx:   drainingCtx,
+		startDraining: startDraining,
 	}, nil
 }
 
@@ -230,35 +246,52 @@ func (s *Server) Run(ctx context.Context) error {
 	case err := <-errCh:
 		cancelHealth()
 		<-healthDone
-		setHealthStatus(s.grpcHealth, healthpb.HealthCheckResponse_NOT_SERVING)
 		return errors.Join(err, s.shutdown())
 	case <-ctx.Done():
 	}
 
 	cancelHealth()
 	<-healthDone
-	setHealthStatus(s.grpcHealth, healthpb.HealthCheckResponse_NOT_SERVING)
 	return s.shutdown()
 }
 
+// shutdown marks the server NOT_SERVING, drains both transports within the
+// shutdown timeout, forces whatever is left, and closes the backend once every
+// handler has returned.
 func (s *Server) shutdown() error {
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), s.cfg.Server.ShutdownTimeout)
+	// NOT_SERVING on every service, and later status updates are ignored.
+	s.grpcHealth.Shutdown()
+	drainTimer := time.AfterFunc(streamDrainDelay, s.startDraining)
+	defer drainTimer.Stop()
+	defer s.startDraining()
+
+	timeout := s.cfg.Server.ShutdownTimeout
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	httpDone := make(chan error, 1)
 	go func() {
 		httpDone <- s.httpServer.Shutdown(shutdownCtx)
 	}()
+
 	grpcDone := make(chan struct{})
 	go func() {
 		s.grpcServer.GracefulStop()
 		close(grpcDone)
 	}()
-	grpcTimedOut := make(chan struct{})
-	stopGRPC := time.AfterFunc(s.cfg.Server.ShutdownTimeout, func() {
-		s.grpcServer.Stop()
-		close(grpcTimedOut)
-	})
+	grpcForced := make(chan error, 1)
+	go func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-grpcDone:
+			grpcForced <- nil
+		case <-timer.C:
+			s.logger.Error("grpc graceful stop timed out, forcing stop", "shutdown_timeout", timeout.String())
+			s.grpcServer.Stop()
+			grpcForced <- fmt.Errorf("server: grpc graceful stop: %w", context.DeadlineExceeded)
+		}
+	}()
 
 	var errs []error
 	if err := <-httpDone; err != nil {
@@ -267,10 +300,22 @@ func (s *Server) shutdown() error {
 			errs = append(errs, closeErr)
 		}
 	}
-	select {
-	case <-grpcDone:
-		stopGRPC.Stop()
-	case <-grpcTimedOut:
+	if err := <-grpcForced; err != nil {
+		errs = append(errs, err)
+	}
+
+	// GracefulStop returns only after every gRPC handler has.
+	join := time.NewTimer(handlerJoinTimeout)
+	defer join.Stop()
+	for _, done := range []<-chan struct{}{grpcDone, s.httpInflight.close()} {
+		select {
+		case <-done:
+		case <-join.C:
+			// Closing the backend under a running handler is worse than
+			// leaving it to process exit.
+			s.logger.Error("handlers still running after forced stop, backend left open")
+			return errors.Join(append(errs, errors.New("server: handlers still running, backend not closed"))...)
+		}
 	}
 	if err := s.closeBackend(); err != nil {
 		errs = append(errs, err)

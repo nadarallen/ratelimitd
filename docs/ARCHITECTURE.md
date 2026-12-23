@@ -347,6 +347,12 @@ Never label by key (unbounded cardinality). Policy names are bounded by config.
 - Service maps errors to HTTP/gRPC codes in exactly one function per transport (`toHTTP`, `toStatus`).
 - Panics in handlers are recovered by middleware/interceptor → 500/`Internal`, logged at `error`. HTTP logs the
   stack; the gRPC unary interceptor logs only the method name. Neither logs the request or the panic value.
+- Shutdown order: health goes `NOT_SERVING` (`health.Server.Shutdown`), both transports drain within
+  `shutdown_timeout`, and streaming RPCs (health `Watch`, reflection) are ended after 100 ms so they cannot hold it.
+  Work still running at the timeout is force-stopped, logged and returned as an error. The backend is closed only
+  after all handlers return (waited for up to 500 ms more; otherwise it is left to process exit).
+- Keep `shutdown_timeout` below the container's stop grace period (`docker stop` and Compose default to 10 s, equal
+  to the default `shutdown_timeout`), leaving at least a second of margin, or SIGKILL can arrive first.
 - Startup fails fast on invalid config or (in `redis` mode) if scripts cannot be loaded.
 
 ## 10. Security model

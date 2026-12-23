@@ -1,7 +1,7 @@
 server:
   http_addr: ":8080"
   grpc_addr: ":9090"
-  shutdown_timeout: 10s
+  shutdown_timeout: 8s # keep below the container stop grace period (docker default 10s)
 backend:
   type: redis            # redis | memory
   redis:

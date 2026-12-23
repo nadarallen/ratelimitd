@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -24,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1"
 	"google.golang.org/grpc/status"
 )
 
@@ -273,8 +275,8 @@ func TestGRPCGracefulStopTimeoutStopsRPC(t *testing.T) {
 
 	select {
 	case err := <-runErrCh:
-		if err != nil {
-			t.Fatalf("Run: %v", err)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Run err = %v, want context.DeadlineExceeded", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Run did not stop the active gRPC call after shutdown timeout")
@@ -767,5 +769,163 @@ func TestGRPCInvalidUTF8OnWire(t *testing.T) {
 	// Control: the same encoding with a valid key does reach the store.
 	if err := send('a'); err != nil || limiter.calls.Load() != 1 {
 		t.Fatalf("control: err = %v, store calls = %d, want nil and 1", err, limiter.calls.Load())
+	}
+}
+
+func TestShutdownNotHeldByHealthWatch(t *testing.T) {
+	_, conn, cancel, done := startServer(t, panicLimiter{}, nil, nil, nil, 5*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+
+	watch, err := healthpb.NewHealthClient(conn).Watch(ctx, &healthpb.HealthCheckRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := watch.Recv(); err != nil || resp.GetStatus() != healthpb.HealthCheckResponse_SERVING {
+		t.Fatalf("first Watch = %v, %v, want SERVING", resp, err)
+	}
+	cancel()
+
+	if resp, err := watch.Recv(); err != nil || resp.GetStatus() != healthpb.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("Watch during shutdown = %v, %v, want NOT_SERVING", resp, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("idle health watcher delayed shutdown")
+	}
+}
+
+func TestShutdownNotHeldByReflectionStream(t *testing.T) {
+	_, conn, cancel, done := startServer(t, panicLimiter{}, nil, nil, nil, 5*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+
+	stream, err := reflectionpb.NewServerReflectionClient(conn).ServerReflectionInfo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&reflectionpb.ServerReflectionRequest{
+		MessageRequest: &reflectionpb.ServerReflectionRequest_ListServices{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := stream.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range resp.GetListServicesResponse().GetService() {
+		names = append(names, s.GetName())
+	}
+	if !strings.Contains(strings.Join(names, " "), ratelimitdv1.RateLimitService_ServiceDesc.ServiceName) {
+		t.Fatalf("reflected services = %v", names)
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("idle reflection stream delayed shutdown")
+	}
+}
+
+func TestGRPCGracefulDrain(t *testing.T) {
+	limiter := &blockingLimiter{entered: make(chan struct{}), release: make(chan struct{})}
+	_, conn, cancel, done := startServer(t, limiter, nil, nil, nil, 5*time.Second)
+
+	rpcDone := make(chan error, 1)
+	go func() {
+		_, err := ratelimitdv1.NewRateLimitServiceClient(conn).Check(context.Background(),
+			&ratelimitdv1.CheckRequest{Policy: "burst2", Key: "slow"})
+		rpcDone <- err
+	}()
+	<-limiter.entered
+	cancel()
+
+	// The call must stay pending while shutdown is in progress.
+	select {
+	case err := <-rpcDone:
+		t.Fatalf("in-flight call ended during shutdown: %v", err)
+	case err := <-done:
+		t.Fatalf("Run returned with a call in flight: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(limiter.release)
+
+	if err := <-rpcDone; err != nil {
+		t.Fatalf("in-flight call failed: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+// joinLimiter returns shortly after its request is cancelled, or only when
+// release is closed if stuck. It records whether Close came after Allow ended.
+type joinLimiter struct {
+	stuck               bool
+	entered, release    chan struct{}
+	returned            atomic.Bool
+	closed, closedEarly atomic.Bool
+}
+
+func (l *joinLimiter) Allow(ctx context.Context, _ string, _ ratelimit.Limit, _ int64) (ratelimit.Decision, error) {
+	close(l.entered)
+	if l.stuck {
+		<-l.release
+	} else {
+		<-ctx.Done()
+		<-time.After(50 * time.Millisecond) // simulated cleanup work
+	}
+	l.returned.Store(true)
+	return ratelimit.Decision{}, ctx.Err()
+}
+
+func (l *joinLimiter) Close() error {
+	l.closedEarly.Store(!l.returned.Load())
+	l.closed.Store(true)
+	return nil
+}
+
+func TestShutdownJoinsHandlersBeforeClosingBackend(t *testing.T) {
+	for _, transport := range []string{"grpc", "http"} {
+		for _, stuck := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stuck=%v", transport, stuck), func(t *testing.T) {
+				l := &joinLimiter{stuck: stuck, entered: make(chan struct{}), release: make(chan struct{})}
+				t.Cleanup(func() { close(l.release) })
+				srv, conn, cancel, done := startServer(t, l, nil, nil, nil, 100*time.Millisecond)
+
+				go func() {
+					if transport == "grpc" {
+						_, _ = ratelimitdv1.NewRateLimitServiceClient(conn).Check(context.Background(),
+							&ratelimitdv1.CheckRequest{Policy: "burst2", Key: "k"})
+						return
+					}
+					resp, err := doCheckRequest(context.Background(), srv.HTTPAddr(), `{"policy":"burst2","key":"k"}`)
+					if err == nil {
+						_ = resp.Body.Close()
+					}
+				}()
+				<-l.entered
+				cancel()
+
+				if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Run err = %v, want context.DeadlineExceeded", err)
+				}
+				if stuck && l.closed.Load() {
+					t.Fatal("backend closed under a running handler")
+				}
+				if !stuck && (!l.closed.Load() || l.closedEarly.Load()) {
+					t.Fatalf("closed = %v, closed before handler returned = %v", l.closed.Load(), l.closedEarly.Load())
+				}
+			})
+		}
 	}
 }
