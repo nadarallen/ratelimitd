@@ -284,7 +284,7 @@ applied; env overrides from `getenv` (injected for tests).
 **Acceptance:** `go test -race ./internal/config/`
 **Done when:** tests pass.
 
-### - [ ] M3.2 Service checker (FR-09, FR-14 core)
+### - [x] M3.2 Service checker (FR-09, FR-14 core)
 **Files:** `internal/service/checker.go`, `internal/service/checker_test.go`
 **Signatures:** ARCHITECTURE §6.2 (metrics param may be nil until M5).
 **Tests:**
