@@ -54,6 +54,7 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestEnvOverrides(t *testing.T) {
+	//nolint:gosec // G101: synthetic test fixtures, not real credentials
 	env := map[string]string{
 		"RATELIMITD_HTTP_ADDR":      "127.0.0.1:18080",
 		"RATELIMITD_GRPC_ADDR":      "127.0.0.1:19090",
@@ -149,6 +150,36 @@ backend:
 policies: []
 `,
 			wantSub: "at least one policy",
+		},
+		{
+			name: "multiple YAML documents",
+			yaml: `
+backend:
+  type: memory
+policies:
+  - name: ok
+    algorithm: gcra
+    rate: 10
+    period: 1s
+---
+on_backend_error: deny
+`,
+			wantSub: "multiple YAML documents",
+		},
+		{
+			name: "negative memory max_keys",
+			yaml: `
+backend:
+  type: memory
+  memory:
+    max_keys: -1
+policies:
+  - name: ok
+    algorithm: gcra
+    rate: 10
+    period: 1s
+`,
+			wantSub: "max_keys",
 		},
 	}
 

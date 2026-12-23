@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -93,6 +94,13 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("config: decode %q: %w", path, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, fmt.Errorf("config: decode %q: multiple YAML documents are not supported", path)
+		}
 		return nil, fmt.Errorf("config: decode %q: %w", path, err)
 	}
 
@@ -185,6 +193,9 @@ func (c *Config) Validate() error {
 			return errors.New("config: backend.redis.key_prefix must not be empty")
 		}
 	case "memory":
+		if c.Backend.Memory.MaxKeys < 0 {
+			return fmt.Errorf("config: backend.memory.max_keys (%d) must be >= 0", c.Backend.Memory.MaxKeys)
+		}
 		if c.Backend.Redis.Timeout < 0 {
 			return fmt.Errorf("config: backend.redis.timeout (%s) must be >= 0", c.Backend.Redis.Timeout)
 		}
