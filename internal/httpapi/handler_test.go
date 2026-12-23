@@ -165,6 +165,15 @@ func TestCheckErrors(t *testing.T) {
 			wantCode:    "invalid_argument",
 		},
 		{
+			name:        "escaped lone surrogate key",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":"api-default","key":"\ud800"}`,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_argument",
+		},
+		{
 			name:        "unknown field",
 			checker:     memChecker,
 			method:      http.MethodPost,

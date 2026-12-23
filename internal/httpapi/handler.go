@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -114,6 +115,13 @@ func (h *handler) handleCheck(w http.ResponseWriter, r *http.Request) {
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		writeError(w, http.StatusBadRequest, "invalid_argument", "request body must contain a single JSON object")
+		return
+	}
+
+	// JSON escapes such as a lone "\ud800" decode to U+FFFD, so distinct
+	// client keys would share one bucket. Reject them like invalid UTF-8.
+	if strings.ContainsRune(req.Key, utf8.RuneError) {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "key must not contain U+FFFD or unpaired surrogates")
 		return
 	}
 
