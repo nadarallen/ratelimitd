@@ -1,0 +1,360 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nadarallen/ratelimitd/clock"
+	"github.com/nadarallen/ratelimitd/internal/service"
+	"github.com/nadarallen/ratelimitd/ratelimit"
+	"github.com/nadarallen/ratelimitd/ratelimit/memory"
+)
+
+type stubLimiter struct {
+	dec      ratelimit.Decision
+	err      error
+	panicVal any
+}
+
+func (s *stubLimiter) Allow(_ context.Context, _ string, _ ratelimit.Limit, _ int64) (ratelimit.Decision, error) {
+	if s.panicVal != nil {
+		panic(s.panicVal)
+	}
+	return s.dec, s.err
+}
+
+func (s *stubLimiter) Close() error { return nil }
+
+func defaultPolicies() map[string]ratelimit.Limit {
+	return map[string]ratelimit.Limit{
+		"api-default": {
+			Algorithm: ratelimit.GCRA,
+			Rate:      10,
+			Period:    time.Second,
+			Burst:     20,
+		},
+	}
+}
+
+func TestCheckAllowed(t *testing.T) {
+	stub := &stubLimiter{
+		dec: ratelimit.Decision{
+			Allowed:    true,
+			Limit:      20,
+			Remaining:  19,
+			RetryAfter: 0,
+			ResetAfter: 1200 * time.Millisecond,
+		},
+	}
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"user:42","cost":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	golden, err := os.ReadFile(filepath.Join("testdata", "check_allowed.golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Body.String() != string(golden) {
+		t.Fatalf("body = %q, want %q", rec.Body.String(), string(golden))
+	}
+
+	if got := rec.Header().Get("RateLimit-Limit"); got != "20" {
+		t.Errorf("RateLimit-Limit = %q, want 20", got)
+	}
+	if got := rec.Header().Get("RateLimit-Remaining"); got != "19" {
+		t.Errorf("RateLimit-Remaining = %q, want 19", got)
+	}
+	if got := rec.Header().Get("RateLimit-Reset"); got != "2" {
+		t.Errorf("RateLimit-Reset = %q, want 2", got)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "" {
+		t.Errorf("Retry-After = %q, want empty", got)
+	}
+}
+
+func TestCheckDenied(t *testing.T) {
+	stub := &stubLimiter{
+		dec: ratelimit.Decision{
+			Allowed:    false,
+			Limit:      20,
+			Remaining:  0,
+			RetryAfter: 600 * time.Millisecond,
+			ResetAfter: 12 * time.Second,
+		},
+	}
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"user:42","cost":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	golden, err := os.ReadFile(filepath.Join("testdata", "check_denied.golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Body.String() != string(golden) {
+		t.Fatalf("body = %q, want %q", rec.Body.String(), string(golden))
+	}
+
+	if got := rec.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q, want 1", got)
+	}
+	if got := rec.Header().Get("RateLimit-Reset"); got != "12" {
+		t.Errorf("RateLimit-Reset = %q, want 12", got)
+	}
+}
+
+func TestCheckErrors(t *testing.T) {
+	clk := clock.NewFake(time.Unix(1_700_000_000, 0))
+	mem := memory.New(memory.Options{Clock: clk, SweepInterval: -1})
+	t.Cleanup(func() { _ = mem.Close() })
+
+	failClosedChecker := service.NewChecker(defaultPolicies(), &stubLimiter{err: ratelimit.ErrBackend}, false)
+	memChecker := service.NewChecker(defaultPolicies(), mem, true)
+
+	oversized := `{"policy":"api-default","key":"` + strings.Repeat("a", 5<<10) + `"}`
+
+	tests := []struct {
+		name        string
+		checker     *service.Checker
+		method      string
+		contentType string
+		body        string
+		wantStatus  int
+		wantCode    string
+	}{
+		{
+			name:        "bad JSON",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":`,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_argument",
+		},
+		{
+			name:        "unknown field",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":"api-default","key":"u1","extra":true}`,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_argument",
+		},
+		{
+			name:        "trailing JSON",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":"api-default","key":"u1"}{"extra":1}`,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_argument",
+		},
+		{
+			name:        "empty key",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":"api-default","key":""}`,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_argument",
+		},
+		{
+			name:        "cost -1",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":"api-default","key":"u1","cost":-1}`,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_argument",
+		},
+		{
+			name:        "cost above capacity",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":"api-default","key":"u1","cost":21}`,
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_argument",
+		},
+		{
+			name:        "unknown policy",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":"missing","key":"u1"}`,
+			wantStatus:  http.StatusNotFound,
+			wantCode:    "not_found",
+		},
+		{
+			name:        "GET method",
+			checker:     memChecker,
+			method:      http.MethodGet,
+			contentType: "application/json",
+			body:        "",
+			wantStatus:  http.StatusMethodNotAllowed,
+			wantCode:    "method_not_allowed",
+		},
+		{
+			name:        "wrong content type",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "text/plain",
+			body:        `{"policy":"api-default","key":"u1"}`,
+			wantStatus:  http.StatusUnsupportedMediaType,
+			wantCode:    "unsupported_media_type",
+		},
+		{
+			name:        "5 KiB body",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        oversized,
+			wantStatus:  http.StatusRequestEntityTooLarge,
+			wantCode:    "payload_too_large",
+		},
+		{
+			name:        "fail-closed backend",
+			checker:     failClosedChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        `{"policy":"api-default","key":"u1"}`,
+			wantStatus:  http.StatusServiceUnavailable,
+			wantCode:    "unavailable",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(tc.checker, nil, Options{})
+			req := httptest.NewRequest(tc.method, "/v1/check", strings.NewReader(tc.body))
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+
+			var eb errorBody
+			if err := json.Unmarshal(rec.Body.Bytes(), &eb); err != nil {
+				t.Fatalf("decode error JSON %q: %v", rec.Body.String(), err)
+			}
+			if eb.Error.Code != tc.wantCode {
+				t.Fatalf("error.code = %q, want %q", eb.Error.Code, tc.wantCode)
+			}
+			if eb.Error.Message == "" {
+				t.Fatal("error.message must not be empty")
+			}
+		})
+	}
+}
+
+func TestHealthz(t *testing.T) {
+	h := NewHandler(service.NewChecker(defaultPolicies(), &stubLimiter{}, true), nil, Options{})
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+}
+
+func TestReadyz(t *testing.T) {
+	t.Run("healthy", func(t *testing.T) {
+		h := NewHandler(
+			service.NewChecker(defaultPolicies(), &stubLimiter{}, true),
+			func(context.Context) error { return nil },
+			Options{},
+		)
+		req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+	})
+
+	t.Run("unhealthy", func(t *testing.T) {
+		h := NewHandler(
+			service.NewChecker(defaultPolicies(), &stubLimiter{}, true),
+			func(context.Context) error { return errors.New("redis down") },
+			Options{},
+		)
+		req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", rec.Code)
+		}
+	})
+}
+
+func TestPanicRecovered(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+	stub := &stubLimiter{panicVal: "boom"}
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{Logger: logger})
+
+	// First request panics -> 500 JSON.
+	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"u1"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	var eb errorBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &eb); err != nil {
+		t.Fatalf("decode error JSON: %v", err)
+	}
+	if eb.Error.Code != "internal" {
+		t.Fatalf("error.code = %q, want internal", eb.Error.Code)
+	}
+
+	// Clear panic and verify server continues serving requests.
+	stub.panicVal = nil
+	stub.dec = ratelimit.Decision{Allowed: true, Limit: 20, Remaining: 19}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"u1"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("second request status = %d, want 200", rec2.Code)
+	}
+	if _, err := io.ReadAll(&logBuf); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -297,7 +297,7 @@ applied; env overrides from `getenv` (injected for tests).
 **Acceptance:** `go test -race ./internal/service/`
 **Done when:** tests pass.
 
-### - [ ] M3.3 HTTP API (FR-10, FR-12, NFR-05)
+### - [x] M3.3 HTTP API (FR-10, FR-12, NFR-05)
 **Files:** `internal/httpapi/handler.go`, `internal/httpapi/middleware.go`, `internal/httpapi/errors.go`, `internal/httpapi/handler_test.go`, `internal/httpapi/testdata/*.golden.json`
 **Signatures:**
 ```go
