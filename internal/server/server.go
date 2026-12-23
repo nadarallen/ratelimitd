@@ -46,6 +46,10 @@ func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	// TODO(M5.3): remove this guard once bearer-token auth middleware is wired.
+	if cfg.Server.APIToken != "" {
+		return nil, errors.New("server: API token auth is not implemented until M5.3; unset RATELIMITD_API_TOKEN")
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -161,7 +165,8 @@ func (s *Server) Run(ctx context.Context) error {
 		"http_addr", s.HTTPAddr(),
 		"backend", s.cfg.Backend.Type,
 		"policies", len(s.cfg.Policies),
-		"auth_enabled", s.cfg.Server.APIToken != "",
+		// TODO(M5.3): restore s.cfg.Server.APIToken != "" once auth is implemented.
+		"auth_enabled", false,
 	)
 
 	// M4: start gRPC listener goroutine here alongside HTTP.
@@ -186,6 +191,9 @@ func (s *Server) Run(ctx context.Context) error {
 	var errs []error
 	if err := s.httpServer.Shutdown(shutdownCtx); err != nil {
 		errs = append(errs, err)
+		if closeErr := s.httpServer.Close(); closeErr != nil {
+			errs = append(errs, closeErr)
+		}
 	}
 	if err := s.closeBackend(); err != nil {
 		errs = append(errs, err)

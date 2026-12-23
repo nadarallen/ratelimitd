@@ -1,3 +1,4 @@
+// Command ratelimitd runs the rate-limiting HTTP service.
 package main
 
 import (
