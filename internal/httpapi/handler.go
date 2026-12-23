@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nadarallen/ratelimitd/internal/service"
 )
@@ -51,7 +53,8 @@ type checkResponse struct {
 }
 
 // NewHandler constructs the HTTP router for /v1/check, /healthz, /readyz, and
-// optional /metrics, wrapped with panic recovery.
+// optional /metrics, wrapped with panic recovery. Degraded fail-open 200
+// responses keep RateLimit-Remaining: -1 (unknown) and RateLimit-Reset: 0.
 func NewHandler(c *service.Checker, ready ReadyFunc, opts Options) http.Handler {
 	h := &handler{
 		checker: c,
@@ -83,12 +86,8 @@ func (h *handler) handleCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxCheckBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-
-	var req checkRequest
-	if err := dec.Decode(&req); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCheckBodyBytes))
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 4 KiB limit")
@@ -97,15 +96,23 @@ func (h *handler) handleCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_argument", "malformed JSON request body")
 		return
 	}
+	if !utf8.Valid(body) {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "request body must be valid UTF-8")
+		return
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+
+	var req checkRequest
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_argument", "malformed JSON request body")
+		return
+	}
 
 	// Reject trailing data after the single JSON object.
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 4 KiB limit")
-			return
-		}
 		writeError(w, http.StatusBadRequest, "invalid_argument", "request body must contain a single JSON object")
 		return
 	}

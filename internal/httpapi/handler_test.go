@@ -156,6 +156,15 @@ func TestCheckErrors(t *testing.T) {
 			wantCode:    "invalid_argument",
 		},
 		{
+			name:        "invalid UTF-8 key",
+			checker:     memChecker,
+			method:      http.MethodPost,
+			contentType: "application/json",
+			body:        "{\"policy\":\"api-default\",\"key\":\"\xff\"}",
+			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_argument",
+		},
+		{
 			name:        "unknown field",
 			checker:     memChecker,
 			method:      http.MethodPost,
@@ -316,13 +325,68 @@ func TestReadyz(t *testing.T) {
 			t.Fatalf("status = %d, want 503", rec.Code)
 		}
 	})
+
+	t.Run("timeout", func(t *testing.T) {
+		var sawDeadline bool
+		h := NewHandler(
+			service.NewChecker(defaultPolicies(), &stubLimiter{}, true),
+			func(ctx context.Context) error {
+				_, sawDeadline = ctx.Deadline()
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			Options{},
+		)
+		req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if !sawDeadline {
+			t.Fatal("readyz did not pass a deadline context")
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", rec.Code)
+		}
+	})
+}
+
+func TestCheckSubMillisecondCeiling(t *testing.T) {
+	stub := &stubLimiter{
+		dec: ratelimit.Decision{
+			Allowed:    false,
+			Limit:      20,
+			Remaining:  0,
+			RetryAfter: 100 * time.Microsecond,
+			ResetAfter: 1200 * time.Microsecond,
+		},
+	}
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"u1","cost":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var got checkResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.RetryAfterMs != 1 {
+		t.Errorf("retry_after_ms = %d, want 1", got.RetryAfterMs)
+	}
+	if got.ResetAfterMs != 2 {
+		t.Errorf("reset_after_ms = %d, want 2", got.ResetAfterMs)
+	}
 }
 
 func TestPanicRecovered(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
-	stub := &stubLimiter{panicVal: "boom"}
+	stub := &stubLimiter{panicVal: "secret-client-key-in-panic"}
 	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{Logger: logger})
 
 	// First request panics -> 500 JSON.
@@ -341,6 +405,9 @@ func TestPanicRecovered(t *testing.T) {
 	if eb.Error.Code != "internal" {
 		t.Fatalf("error.code = %q, want internal", eb.Error.Code)
 	}
+	if strings.Contains(logBuf.String(), "secret-client-key-in-panic") {
+		t.Fatalf("panic log must not include panic value, got %s", logBuf.String())
+	}
 
 	// Clear panic and verify server continues serving requests.
 	stub.panicVal = nil
@@ -354,7 +421,39 @@ func TestPanicRecovered(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("second request status = %d, want 200", rec2.Code)
 	}
-	if _, err := io.ReadAll(&logBuf); err != nil {
-		t.Fatal(err)
+}
+
+func TestPanicErrAbortHandlerRepanicked(t *testing.T) {
+	stub := &stubLimiter{panicVal: http.ErrAbortHandler}
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{
+		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"u1"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	defer func() {
+		r := recover()
+		err, ok := r.(error)
+		if !ok || !errors.Is(err, http.ErrAbortHandler) {
+			t.Fatalf("recovered = %v, want http.ErrAbortHandler", r)
+		}
+	}()
+	h.ServeHTTP(rec, req)
+	t.Fatal("expected http.ErrAbortHandler panic to propagate")
+}
+
+func TestKey256BytesAccepted(t *testing.T) {
+	m := memory.New(memory.Options{SweepInterval: -1})
+	t.Cleanup(func() { _ = m.Close() })
+	h := NewHandler(service.NewChecker(defaultPolicies(), m, true), nil, Options{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/check",
+		strings.NewReader(`{"policy":"api-default","key":"`+strings.Repeat("a", 256)+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
 	}
 }
