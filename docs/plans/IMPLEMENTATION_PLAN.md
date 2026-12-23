@@ -315,7 +315,7 @@ table in ARCHITECTURE §7.1. `http.MaxBytesReader` 4 KiB, `DisallowUnknownFields
 **Acceptance:** `go test -race ./internal/httpapi/`
 **Done when:** tests pass.
 
-### - [ ] M3.4 Server wiring and main (NFR-11)
+### - [x] M3.4 Server wiring and main (NFR-11)
 **Files:** `internal/server/server.go`, `internal/server/server_test.go`, `cmd/ratelimitd/main.go`
 **Signatures:**
 ```go
