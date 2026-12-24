@@ -164,9 +164,9 @@ func TestServerEndToEndMemory(t *testing.T) {
 }
 
 func TestServerAuthEndToEnd(t *testing.T) {
-	const bearer = "auth-end-to-end-token"
+	const sample = "auth-end-to-end"
 	cfg := testMemoryConfig()
-	cfg.Server.APIToken = bearer
+	cfg.Server.APIToken = sample
 	srv, err := New(cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("New with API token: %v", err)
@@ -207,7 +207,7 @@ func TestServerAuthEndToEnd(t *testing.T) {
 	}
 	_ = unauthorized.Body.Close()
 
-	authorized, err := httpRequest("Bearer " + bearer)
+	authorized, err := httpRequest("Bearer " + sample)
 	if err != nil {
 		t.Fatalf("authorized HTTP request: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestServerAuthEndToEnd(t *testing.T) {
 	if _, err := grpcClient.Check(ctx, checkReq); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("unauthorized gRPC status = %s, want %s", status.Code(err), codes.Unauthenticated)
 	}
-	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+bearer))
+	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+sample))
 	if _, err := grpcClient.Check(authCtx, checkReq); err != nil {
 		t.Fatalf("authorized gRPC Check: %v", err)
 	}

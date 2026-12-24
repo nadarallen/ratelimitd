@@ -83,7 +83,7 @@ type PolicyConfig struct {
 // Load reads YAML configuration from path, applies defaults and environment
 // overrides via getenv, and validates the resulting Config.
 func Load(path string, getenv func(string) string) (*Config, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // path is an explicit operator config path
 	if err != nil {
 		return nil, fmt.Errorf("config: open %q: %w", path, err)
 	}

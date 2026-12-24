@@ -8,13 +8,12 @@
   user before fast-forwarding and pushing `main`.
 - **HOLD (2026-12-17):** portfolio coordinator reserved the Antigravity pool for other projects. Launch no
   Antigravity child until a `GO` message arrives from the portfolio coordinator thread.
-- **Last verified state:** M0–M3 complete; M4.1 and M4.2 complete on `t3/ratelimitd-m4`. M4 proto lint/generation,
-  generated-code drift check, `gofmt -l .`, `go vet ./...`, and `go test -race -count=1 -p 2 ./...` pass.
-  `golangci-lint run ./...` was attempted but blocked by the non-interactive runner's permission gate.
-  Redis integration tests (`-tags integration`) remain unverified.
-- **Next action:** M4 is complete; stop here for coordinator review. M5 has not been started.
-- **Blockers:** pool hold only. No CI until M7. M4 tooling is in GOPATH/bin: buf 1.76.0, protoc-gen-go v1.36.12,
-  protoc-gen-go-grpc 1.6.2.
+- **Last verified state:** M0–M5 complete, including the fixes from the M5 QA review, on `t3/ratelimitd-m5`.
+  `gofmt -l .`, `go vet ./...`, `go test -race -count=1 -p 2 ./...` and `golangci-lint run ./...` pass.
+  Not run: integration tests (`-tags integration`) and `govulncheck` (not installed).
+- **Next action:** M6 (packaging and load tests: Dockerfile, compose stack, k6). Not started.
+- **Blockers:** none recorded for M5. No CI until M7. M4 tooling is in GOPATH/bin: buf 1.76.0,
+  protoc-gen-go v1.36.12, protoc-gen-go-grpc 1.6.2.
 
 ## Task board
 | Milestone | Status | Branch / notes |
@@ -24,12 +23,20 @@
 | M2 Redis backend | done | merged; review docs/progress/reviews/m2-redis-backend.md |
 | M3 Config, service, HTTP | done | implemented on t3/ratelimitd-m3 (pending coordinator review) |
 | M4 gRPC API | done | t3/ratelimitd-m4; M4.1 and M4.2 complete; commit 2e48903 is M4.1 |
-| M5 Observability, auth, fail mode | todo | |
+| M5 Observability, auth, fail mode | done | t3/ratelimitd-m5; M5.1–M5.4 and QA review fixes |
 | M6 Packaging, load tests | todo | |
 | M7 CI and release | todo | |
 | M8 Benchmarks, demo, README | todo | |
 
-## M4 re-review follow-ups (accepted, for M5 or later)
-- Streaming RPCs (health Watch, reflection) have no panic recovery; add a stream recovery interceptor in M5 with the auth work.
-- Test gaps: streamDrainDelay=0 and a removed MaxConnectionIdle are not caught; keepalive enforcement is untested.
-- Fix the klauspost/compress CVE in M5.
+## M4 re-review follow-ups (closed in M5)
+- Stream panic recovery: added; its wiring is covered by `TestStreamRecoverIsWiredThroughServer`.
+- Test gaps: `streamDrainDelay=0` and a removed `MaxConnectionIdle` are now caught; keepalive enforcement is
+  tested. Removing the keepalive policy entirely is still not caught, because the gRPC default is stricter.
+- klauspost/compress CVE: `go.mod` has v1.21.0, above the fixed v1.20.2 (no vulnerability scanner run).
+
+## M5 review follow-ups (open, nits)
+- HTTP 401 responses are not in the debug request log (auth wraps logging); they are counted in metrics.
+- go-redis prints unstructured pool lines on stderr during an outage, bypassing the JSON logger (NFR-12).
+- gRPC calls rejected before the interceptors (over 4 KiB, undecodable protobuf) are not in `request_duration`.
+- Streaming RPCs have no auth interceptor. Only exempt streams exist today; a new streaming API would be open.
+- A caller deadline shorter than the Redis timeout means a hung backend is not counted for those calls.

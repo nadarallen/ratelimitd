@@ -54,6 +54,7 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestEnvOverrides(t *testing.T) {
+	//nolint:gosec // G101: synthetic test fixtures, not real credentials
 	env := map[string]string{
 		"RATELIMITD_HTTP_ADDR":      "127.0.0.1:18080",
 		"RATELIMITD_GRPC_ADDR":      "127.0.0.1:19090",
