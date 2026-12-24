@@ -54,7 +54,6 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestEnvOverrides(t *testing.T) {
-	//nolint:gosec // G101: synthetic test fixtures, not real credentials
 	env := map[string]string{
 		"RATELIMITD_HTTP_ADDR":      "127.0.0.1:18080",
 		"RATELIMITD_GRPC_ADDR":      "127.0.0.1:19090",
@@ -82,6 +81,42 @@ func TestEnvOverrides(t *testing.T) {
 	}
 	if cfg.Server.APIToken != env["RATELIMITD_API_TOKEN"] {
 		t.Errorf("APIToken = %q, want %q", cfg.Server.APIToken, env["RATELIMITD_API_TOKEN"])
+	}
+}
+
+func TestAPITokenRejectsSurroundingWhitespace(t *testing.T) {
+	tests := []struct {
+		name     string
+		apiValue string
+	}{
+		{name: "leading space", apiValue: " value"},
+		{name: "trailing space", apiValue: "value "},
+		{name: "leading tab", apiValue: "\tvalue"},
+		{name: "trailing tab", apiValue: "value\t"},
+		{name: "leading newline", apiValue: "\nvalue"},
+		{name: "trailing newline", apiValue: "value\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(filepath.Join("testdata", "valid.yaml"), func(name string) string {
+				if name == "RATELIMITD_API_TOKEN" {
+					return tt.apiValue
+				}
+				return ""
+			})
+			if err == nil {
+				t.Fatal("Load accepted API token with surrounding whitespace")
+			}
+			for _, want := range []string{"server.api_token", "RATELIMITD_API_TOKEN"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err.Error(), want)
+				}
+			}
+			if strings.Contains(err.Error(), tt.apiValue) {
+				t.Fatalf("error contains API token value")
+			}
+		})
 	}
 }
 

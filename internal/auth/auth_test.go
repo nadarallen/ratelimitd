@@ -90,6 +90,22 @@ func TestHTTPMiddlewareProtectsOnlyV1(t *testing.T) {
 	}
 }
 
+func TestHTTPMiddlewareRejectsMultipleAuthorizationHeaders(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := HTTPMiddleware("secret", next)
+	req := httptest.NewRequest(http.MethodGet, "/v1/check", nil)
+	req.Header.Add("Authorization", "Bearer secret")
+	req.Header.Add("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 for multiple Authorization headers", rec.Code)
+	}
+}
+
 func TestGRPCInterceptor(t *testing.T) {
 	interceptor := UnaryInterceptor("secret")
 	info := &grpc.UnaryServerInfo{FullMethod: "/ratelimitd.v1.RateLimitService/Check"}

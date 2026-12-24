@@ -92,7 +92,7 @@ func (h *handler) handleCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCheckBodyBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(unwrapResponseWriter(w), r.Body, maxCheckBodyBytes))
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {

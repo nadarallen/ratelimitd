@@ -83,7 +83,7 @@ type PolicyConfig struct {
 // Load reads YAML configuration from path, applies defaults and environment
 // overrides via getenv, and validates the resulting Config.
 func Load(path string, getenv func(string) string) (*Config, error) {
-	f, err := os.Open(path) //nolint:gosec // path is an explicit operator config path
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("config: open %q: %w", path, err)
 	}
@@ -174,6 +174,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.HTTPAddr == "" {
 		return errors.New("config: server.http_addr must not be empty")
+	}
+	if strings.TrimSpace(c.Server.APIToken) != c.Server.APIToken {
+		return errors.New("config: server.api_token (RATELIMITD_API_TOKEN) must not have leading or trailing whitespace")
 	}
 	if c.Server.ShutdownTimeout <= 0 {
 		return fmt.Errorf("config: server.shutdown_timeout (%s) must be > 0", c.Server.ShutdownTimeout)

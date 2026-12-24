@@ -249,6 +249,9 @@ func (s *Server) Run(ctx context.Context) error {
 		policies = append(policies, policy.Name)
 	}
 	sort.Strings(policies)
+	if s.cfg.Server.APIToken == "" {
+		s.logger.Warn("API authentication is disabled")
+	}
 	s.logger.Info("ratelimitd starting",
 		"http_addr", s.HTTPAddr(),
 		"grpc_addr", s.GRPCAddr(),

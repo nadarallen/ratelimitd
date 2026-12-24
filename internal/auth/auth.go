@@ -35,8 +35,9 @@ func Check(header, token string) bool {
 // HTTPMiddleware protects normalized /v1 paths with the configured bearer token.
 func HTTPMiddleware(token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authValues := r.Header.Values("Authorization")
 		if token != "" && r.URL != nil && isV1Path(r.URL.Path) &&
-			!Check(r.Header.Get("Authorization"), token) {
+			(len(authValues) != 1 || !Check(authValues[0], token)) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)

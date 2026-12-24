@@ -22,6 +22,7 @@ import (
 	ratelimitdv1 "github.com/nadarallen/ratelimitd/gen/ratelimitd/v1"
 	"github.com/nadarallen/ratelimitd/internal/config"
 	"github.com/nadarallen/ratelimitd/ratelimit"
+	"github.com/nadarallen/ratelimitd/ratelimit/memory"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -29,6 +30,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func testMemoryConfig() *config.Config {
@@ -162,9 +164,9 @@ func TestServerEndToEndMemory(t *testing.T) {
 }
 
 func TestServerAuthEndToEnd(t *testing.T) {
-	const token = "auth-end-to-end-token"
+	const bearer = "auth-end-to-end-token"
 	cfg := testMemoryConfig()
-	cfg.Server.APIToken = token
+	cfg.Server.APIToken = bearer
 	srv, err := New(cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("New with API token: %v", err)
@@ -205,7 +207,7 @@ func TestServerAuthEndToEnd(t *testing.T) {
 	}
 	_ = unauthorized.Body.Close()
 
-	authorized, err := httpRequest("Bearer " + token)
+	authorized, err := httpRequest("Bearer " + bearer)
 	if err != nil {
 		t.Fatalf("authorized HTTP request: %v", err)
 	}
@@ -229,7 +231,7 @@ func TestServerAuthEndToEnd(t *testing.T) {
 	if _, err := grpcClient.Check(ctx, checkReq); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("unauthorized gRPC status = %s, want %s", status.Code(err), codes.Unauthenticated)
 	}
-	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+token))
+	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+bearer))
 	if _, err := grpcClient.Check(authCtx, checkReq); err != nil {
 		t.Fatalf("authorized gRPC Check: %v", err)
 	}
@@ -256,6 +258,46 @@ func TestServerAuthEndToEnd(t *testing.T) {
 		if !strings.Contains(string(metricsBody), want) {
 			t.Errorf("/metrics missing %q", want)
 		}
+	}
+}
+
+func TestStartupWarnsWhenAuthIsDisabled(t *testing.T) {
+	tests := []struct {
+		name        string
+		apiValue    string
+		wantWarning bool
+	}{
+		{name: "empty API token", wantWarning: true},
+		{name: "configured API token", apiValue: "startup-auth-value"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testMemoryConfig()
+			cfg.Server.APIToken = tt.apiValue
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			srv, err := New(cfg, logger)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if err := srv.Run(ctx); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			logs := logBuf.String()
+			if tt.wantWarning && !strings.Contains(logs, `"level":"WARN"`) {
+				t.Fatalf("warning log missing WARN record: %s", logs)
+			}
+			if !tt.wantWarning && strings.Contains(logs, `"level":"WARN"`) {
+				t.Fatalf("configured API token unexpectedly logged a warning: %s", logs)
+			}
+			if tt.apiValue != "" && strings.Contains(logs, tt.apiValue) {
+				t.Fatalf("startup logs contain API token value")
+			}
+		})
 	}
 }
 
@@ -713,6 +755,9 @@ func testRedisFailureMode(t *testing.T, onBackendError string) {
 		if !strings.Contains(string(metricsBody), wantMetric) {
 			t.Fatalf("/metrics missing %q", wantMetric)
 		}
+		if !strings.Contains(string(metricsBody), `ratelimitd_backend_errors_total{backend="redis",kind="error"} 1`) {
+			t.Fatalf("/metrics missing redis backend error: %s", metricsBody)
+		}
 	} else {
 		var eb struct {
 			Error struct {
@@ -741,6 +786,139 @@ func testRedisFailureMode(t *testing.T, onBackendError string) {
 	if readyResp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("/readyz during outage = %d, want 503", readyResp.StatusCode)
 	}
+}
+
+func TestRecoveredPanicStatusRecordedByGRPCMetrics(t *testing.T) {
+	srv, conn, _, _ := startServer(t, panicLimiter{}, nil, nil, nil, time.Second)
+	_, err := ratelimitdv1.NewRateLimitServiceClient(conn).Check(context.Background(), &ratelimitdv1.CheckRequest{
+		Policy: "burst2",
+		Key:    "panic-boom",
+	})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("Check status = %s, want Internal", status.Code(err))
+	}
+	body := scrapeServerMetrics(t, srv.HTTPAddr())
+	if !strings.Contains(body, `ratelimitd_request_duration_seconds_count{code="Internal",transport="grpc"} 1`) {
+		t.Fatalf("/metrics missing recovered gRPC Internal request: %s", body)
+	}
+}
+
+func TestRecoveredPanicStatusRecordedByHTTPMetrics(t *testing.T) {
+	srv, _, _, _ := startServer(t, panicLimiter{}, nil, nil, nil, time.Second)
+	resp, err := doCheckRequest(context.Background(), srv.HTTPAddr(), `{"policy":"burst2","key":"panic-boom"}`)
+	if err != nil {
+		t.Fatalf("HTTP check: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("HTTP status = %d, want 500", resp.StatusCode)
+	}
+	body := scrapeServerMetrics(t, srv.HTTPAddr())
+	if !strings.Contains(body, `ratelimitd_request_duration_seconds_count{code="500",transport="http"} 1`) {
+		t.Fatalf("/metrics missing recovered HTTP 500 request: %s", body)
+	}
+}
+
+func TestMemoryKeyGaugeIsWiredThroughServer(t *testing.T) {
+	store := memory.New(memory.Options{SweepInterval: -1})
+	srv, _, _, _ := startServer(t, store, nil, nil, nil, time.Second)
+	resp, err := doCheckRequest(context.Background(), srv.HTTPAddr(), `{"policy":"burst2","key":"memory-key"}`)
+	if err != nil {
+		t.Fatalf("HTTP check: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP status = %d, want 200", resp.StatusCode)
+	}
+	body := scrapeServerMetrics(t, srv.HTTPAddr())
+	if !strings.Contains(body, "ratelimitd_memory_keys 1") {
+		t.Fatalf("/metrics memory key gauge missing value 1: %s", body)
+	}
+}
+
+func TestAllowedCheckRecordsBackendDuration(t *testing.T) {
+	store := memory.New(memory.Options{SweepInterval: -1})
+	srv, _, _, _ := startServer(t, store, nil, nil, nil, time.Second)
+	resp, err := doCheckRequest(context.Background(), srv.HTTPAddr(), `{"policy":"burst2","key":"duration-key"}`)
+	if err != nil {
+		t.Fatalf("HTTP check: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP status = %d, want 200", resp.StatusCode)
+	}
+	body := scrapeServerMetrics(t, srv.HTTPAddr())
+	if !strings.Contains(body, `ratelimitd_backend_duration_seconds_count{algorithm="token_bucket",backend="memory"} 1`) {
+		t.Fatalf("/metrics missing successful backend duration observation: %s", body)
+	}
+}
+
+type panicStreamService interface {
+	PanicStream(grpc.ServerStream) error
+}
+
+type panicStreamServer struct{}
+
+func (*panicStreamServer) PanicStream(grpc.ServerStream) error {
+	panic("test stream panic")
+}
+
+var panicStreamServiceDesc = grpc.ServiceDesc{
+	ServiceName: "ratelimitd.test.PanicStreamService",
+	HandlerType: (*panicStreamService)(nil),
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "PanicStream",
+			Handler:       panicStreamHandler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
+}
+
+func panicStreamHandler(srv any, stream grpc.ServerStream) error {
+	return srv.(panicStreamService).PanicStream(stream)
+}
+
+func TestStreamRecoverIsWiredThroughServer(t *testing.T) {
+	srv, conn, _, _ := startServer(t, panicLimiter{}, nil, nil, func(srv *Server) {
+		srv.grpcServer.RegisterService(&panicStreamServiceDesc, &panicStreamServer{})
+	}, time.Second)
+	stream, err := conn.NewStream(context.Background(), &panicStreamServiceDesc.Streams[0],
+		"/ratelimitd.test.PanicStreamService/PanicStream")
+	if err != nil {
+		t.Fatalf("NewStream: %v", err)
+	}
+	if err := stream.CloseSend(); err != nil {
+		t.Fatalf("CloseSend: %v", err)
+	}
+	if err := stream.RecvMsg(&emptypb.Empty{}); status.Code(err) != codes.Internal {
+		t.Fatalf("RecvMsg error = %v, want Internal", err)
+	}
+	if _, err := ratelimitdv1.NewRateLimitServiceClient(conn).Check(context.Background(),
+		&ratelimitdv1.CheckRequest{Policy: "burst2", Key: "still-serving"}); err != nil {
+		t.Fatalf("server not serving after stream panic: %v", err)
+	}
+	if body := scrapeServerMetrics(t, srv.HTTPAddr()); body == "" {
+		t.Fatal("empty /metrics response after stream panic")
+	}
+}
+
+func scrapeServerMetrics(t *testing.T, addr string) string {
+	t.Helper()
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read /metrics: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200", resp.StatusCode)
+	}
+	return string(body)
 }
 
 func TestServerRedisUnavailableAtStartup(t *testing.T) {

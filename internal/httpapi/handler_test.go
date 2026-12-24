@@ -549,3 +549,30 @@ func TestHTTPMetricsRecordedAndScraped(t *testing.T) {
 		}
 	}
 }
+
+func TestOversizedRequestClosesHTTPConnection(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	observer := metrics.New(reg)
+	store := memory.New(memory.Options{SweepInterval: -1})
+	t.Cleanup(func() { _ = store.Close() })
+	handler := NewHandler(
+		service.NewChecker(defaultPolicies(), store, false, observer),
+		nil,
+		Options{Observer: observer, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))},
+	)
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	resp, err := server.Client().Post(server.URL+"/v1/check", "application/json",
+		strings.NewReader(strings.Repeat("x", 8000)))
+	if err != nil {
+		t.Fatalf("POST oversized body: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+	if !resp.Close {
+		t.Fatal("response connection is not marked closed")
+	}
+}

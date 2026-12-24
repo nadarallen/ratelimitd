@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -221,4 +223,117 @@ func TestCheckRecordsMetrics(t *testing.T) {
 		"ratelimitd_decisions_total", "ratelimitd_backend_errors_total"); err != nil {
 		t.Fatalf("metrics mismatch: %v", err)
 	}
+}
+
+func TestCallerContextDoneDoesNotRecordBackendFailure(t *testing.T) {
+	tests := []struct {
+		name        string
+		contextFunc func(*testing.T) context.Context
+	}{
+		{
+			name: "cancelled",
+			contextFunc: func(*testing.T) context.Context {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return ctx
+			},
+		},
+		{
+			name: "expired deadline",
+			contextFunc: func(t *testing.T) context.Context {
+				ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				t.Cleanup(cancel)
+				return ctx
+			},
+		},
+	}
+
+	for _, mode := range []struct {
+		name     string
+		failOpen bool
+	}{{name: "fail-open", failOpen: true}, {name: "fail-closed"}} {
+		for _, tc := range tests {
+			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
+				reg := prometheus.NewRegistry()
+				m := metrics.New(reg)
+				store := memory.New(memory.Options{SweepInterval: -1})
+				t.Cleanup(func() { _ = store.Close() })
+				c := NewChecker(testPolicies(), store, mode.failOpen, m)
+
+				res, err := c.Check(tc.contextFunc(t), CheckRequest{Policy: "api-default", Key: "caller-done"})
+				if mode.failOpen {
+					if err != nil || !res.Allowed || !res.Degraded || res.Remaining != -1 {
+						t.Fatalf("Check = %+v, %v; want unchanged fail-open response", res, err)
+					}
+				} else if !errors.Is(err, ErrUnavailable) {
+					t.Fatalf("Check error = %v, want ErrUnavailable", err)
+				}
+
+				body := gatherMetricsText(t, m, reg)
+				if strings.Contains(body, "ratelimitd_backend_errors_total{") {
+					t.Errorf("caller cancellation recorded a backend error: %s", body)
+				}
+				if strings.Contains(body, `policy="api-default",result="degraded"`) {
+					t.Errorf("caller cancellation recorded a degraded decision: %s", body)
+				}
+			})
+		}
+	}
+}
+
+type expiredDeadlineContext struct {
+	context.Context
+}
+
+func (expiredDeadlineContext) Deadline() (time.Time, bool) {
+	return time.Unix(1, 0), true
+}
+
+func (expiredDeadlineContext) Err() error { return nil }
+
+func TestExpiredCallerDeadlineBeforeContextErrorDoesNotRecordBackendFailure(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := metrics.New(reg)
+	stub := &stubLimiter{err: fmt.Errorf("%w: %w", ratelimit.ErrBackend, context.DeadlineExceeded)}
+	c := NewChecker(testPolicies(), stub, true, m)
+
+	res, err := c.Check(expiredDeadlineContext{Context: context.Background()}, CheckRequest{
+		Policy: "api-default",
+		Key:    "caller-deadline",
+	})
+	if err != nil || !res.Allowed || !res.Degraded {
+		t.Fatalf("Check = %+v, %v; want unchanged fail-open response", res, err)
+	}
+	body := gatherMetricsText(t, m, reg)
+	if strings.Contains(body, "ratelimitd_backend_errors_total{") ||
+		strings.Contains(body, `policy="api-default",result="degraded"`) {
+		t.Fatalf("expired caller deadline recorded failure metrics: %s", body)
+	}
+}
+
+func TestLiveCallerContextCountsLimiterTimeout(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := metrics.New(reg)
+	stub := &stubLimiter{err: fmt.Errorf("%w: %w", ratelimit.ErrBackend, context.DeadlineExceeded)}
+	c := NewChecker(testPolicies(), stub, true, m)
+
+	res, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: "backend-timeout"})
+	if err != nil || !res.Allowed || !res.Degraded {
+		t.Fatalf("Check = %+v, %v; want fail-open response", res, err)
+	}
+	body := gatherMetricsText(t, m, reg)
+	if !strings.Contains(body, `ratelimitd_backend_errors_total{backend="custom",kind="timeout"} 1`) ||
+		!strings.Contains(body, `ratelimitd_decisions_total{algorithm="gcra",policy="api-default",result="degraded"} 1`) {
+		t.Fatalf("live caller timeout metrics missing: %s", body)
+	}
+}
+
+func gatherMetricsText(t *testing.T, m *metrics.Metrics, reg *prometheus.Registry) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	m.Handler(reg).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d, want 200", rec.Code)
+	}
+	return rec.Body.String()
 }

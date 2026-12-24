@@ -101,9 +101,19 @@ func (c *Checker) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 			errors.Is(err, ratelimit.ErrInvalidLimit) {
 			return CheckResult{}, err
 		}
-		c.metrics.ObserveBackend(c.backend, limit.Algorithm, dur, err)
+		callerDone := ctx.Err() != nil
+		if !callerDone {
+			if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+				callerDone = true
+			}
+		}
+		if !callerDone {
+			c.metrics.ObserveBackend(c.backend, limit.Algorithm, dur, err)
+		}
 		if c.failOpen {
-			c.metrics.ObserveDecision(r.Policy, limit.Algorithm, "degraded")
+			if !callerDone {
+				c.metrics.ObserveDecision(r.Policy, limit.Algorithm, "degraded")
+			}
 			return CheckResult{
 				Decision: ratelimit.Decision{
 					Allowed:   true,

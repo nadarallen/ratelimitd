@@ -259,6 +259,7 @@ func (c *Checker) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 Store key = `{policy}:{key}` when that is at most 256 bytes, else `{policy}#{sha256hex(key)}` (policy names match `^[a-z0-9][a-z0-9_-]{0,62}$`, so the forms cannot collide; client keys up to 256 bytes are accepted, NFR-05). Errors: `ErrUnknownPolicy`; `ratelimit.ErrInvalid*` pass through.
 On `ErrBackend`/`ErrCapacity`/context deadline: fail-open → `Allowed: true, Degraded: true, Remaining: -1`
 (the one place `Remaining` is -1, meaning unknown); fail-closed → `ErrUnavailable`.
+Errors caused by a caller-cancelled or already-expired context are not counted as backend errors or degraded decisions; limiter timeouts with a live caller context are.
 
 ## 7. API contracts
 
