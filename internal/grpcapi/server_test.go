@@ -15,6 +15,7 @@ import (
 
 	"github.com/nadarallen/ratelimitd/clock"
 	ratelimitdv1 "github.com/nadarallen/ratelimitd/gen/ratelimitd/v1"
+	"github.com/nadarallen/ratelimitd/internal/auth"
 	"github.com/nadarallen/ratelimitd/internal/httpapi"
 	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/internal/service"
@@ -48,7 +49,7 @@ func newBufconnClient(t *testing.T, checker *service.Checker) ratelimitdv1.RateL
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(4096),
-		grpc.UnaryInterceptor(UnaryAuth("")),
+		grpc.UnaryInterceptor(auth.UnaryInterceptor("")),
 	)
 	Register(server, checker)
 	go func() {

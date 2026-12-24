@@ -349,7 +349,6 @@ func (s *Server) HTTPAddr() string                                     // actual
 ```go
 func Register(s *grpc.Server, c *service.Checker)
 func toStatus(err error) error
-func UnaryAuth(token string) grpc.UnaryServerInterceptor // added in M5.3; no-op until then
 ```
 Health service (`grpc/health`) and reflection registered in `internal/server`; health status set from the backend ping.
 **Tests (bufconn):**
@@ -394,7 +393,7 @@ latency; key only at `debug`; startup log lists policies, backend type and wheth
 **Acceptance:** `go test -race ./internal/...`
 **Done when:** tests pass.
 
-### - [ ] M5.3 Bearer-token auth (FR-15)
+### - [x] M5.3 Bearer-token auth (FR-15)
 **Files:** `internal/auth/auth.go`, `internal/auth/auth_test.go`; HTTP middleware + gRPC interceptor use it
 **Signatures:**
 ```go

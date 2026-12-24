@@ -67,10 +67,3 @@ func UnaryMetrics(m *metrics.Metrics) grpc.UnaryServerInterceptor {
 		return resp, err
 	}
 }
-
-// UnaryAuth is intentionally a no-op until bearer-token auth is implemented in M5.3.
-func UnaryAuth(_ string) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		return handler(ctx, req)
-	}
-}

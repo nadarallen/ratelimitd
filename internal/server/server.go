@@ -16,6 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	ratelimitdv1 "github.com/nadarallen/ratelimitd/gen/ratelimitd/v1"
+	"github.com/nadarallen/ratelimitd/internal/auth"
 	"github.com/nadarallen/ratelimitd/internal/config"
 	"github.com/nadarallen/ratelimitd/internal/grpcapi"
 	"github.com/nadarallen/ratelimitd/internal/httpapi"
@@ -79,10 +80,6 @@ type Server struct {
 func New(cfg *config.Config, logger *slog.Logger) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
-	}
-	// TODO(M5.3): remove this guard once bearer-token auth middleware is wired.
-	if cfg.Server.APIToken != "" {
-		return nil, errors.New("server: API token auth is not implemented until M5.3; unset RATELIMITD_API_TOKEN")
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -202,7 +199,7 @@ func newWithLimiter(
 		grpc.ChainUnaryInterceptor(
 			grpcapi.UnaryMetrics(m),
 			grpcapi.UnaryRecover(logger),
-			grpcapi.UnaryAuth(cfg.Server.APIToken),
+			auth.UnaryInterceptor(cfg.Server.APIToken),
 		),
 		grpc.ChainStreamInterceptor(
 			grpcapi.StreamRecover(logger),

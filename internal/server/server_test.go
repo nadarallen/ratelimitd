@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
 	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1"
 	"google.golang.org/grpc/status"
 )
@@ -160,6 +161,104 @@ func TestServerEndToEndMemory(t *testing.T) {
 	}
 }
 
+func TestServerAuthEndToEnd(t *testing.T) {
+	const token = "auth-end-to-end-token"
+	cfg := testMemoryConfig()
+	cfg.Server.APIToken = token
+	srv, err := New(cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("New with API token: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- srv.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-runErrCh; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+
+	httpClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	httpRequest := func(authorization string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+srv.HTTPAddr()+"/v1/check",
+			strings.NewReader(`{"policy":"burst2","key":"auth-client"}`))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		return httpClient.Do(req)
+	}
+
+	unauthorized, err := httpRequest("")
+	if err != nil {
+		t.Fatalf("unauthorized HTTP request: %v", err)
+	}
+	if unauthorized.StatusCode != http.StatusUnauthorized || unauthorized.Header.Get("WWW-Authenticate") != "Bearer" {
+		_ = unauthorized.Body.Close()
+		t.Fatalf("unauthorized HTTP status/header = %d/%q, want 401/Bearer",
+			unauthorized.StatusCode, unauthorized.Header.Get("WWW-Authenticate"))
+	}
+	_ = unauthorized.Body.Close()
+
+	authorized, err := httpRequest("Bearer " + token)
+	if err != nil {
+		t.Fatalf("authorized HTTP request: %v", err)
+	}
+	if authorized.StatusCode != http.StatusOK {
+		_ = authorized.Body.Close()
+		t.Fatalf("authorized HTTP status = %d, want 200", authorized.StatusCode)
+	}
+	_ = authorized.Body.Close()
+
+	conn, err := grpc.NewClient(
+		"passthrough:///"+srv.GRPCAddr(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	grpcClient := ratelimitdv1.NewRateLimitServiceClient(conn)
+	checkReq := &ratelimitdv1.CheckRequest{Policy: "burst2", Key: "grpc-auth-client"}
+	if _, err := grpcClient.Check(ctx, checkReq); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("unauthorized gRPC status = %s, want %s", status.Code(err), codes.Unauthenticated)
+	}
+	authCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+token))
+	if _, err := grpcClient.Check(authCtx, checkReq); err != nil {
+		t.Fatalf("authorized gRPC Check: %v", err)
+	}
+	if _, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{}); err != nil {
+		t.Fatalf("unauthenticated health Check: %v", err)
+	}
+
+	metricsResp, err := httpClient.Get("http://" + srv.HTTPAddr() + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	metricsBody, err := io.ReadAll(metricsResp.Body)
+	_ = metricsResp.Body.Close()
+	if err != nil {
+		t.Fatalf("read /metrics: %v", err)
+	}
+	if metricsResp.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200", metricsResp.StatusCode)
+	}
+	for _, want := range []string{
+		`code="401",transport="http"`,
+		`code="Unauthenticated",transport="grpc"`,
+	} {
+		if !strings.Contains(string(metricsBody), want) {
+			t.Errorf("/metrics missing %q", want)
+		}
+	}
+}
+
 func TestGRPCHealth(t *testing.T) {
 	cfg := testMemoryConfig()
 	limits, err := cfg.Limits()
@@ -289,23 +388,6 @@ func TestGRPCGracefulStopTimeoutStopsRPC(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("active gRPC call did not finish after forced shutdown")
-	}
-}
-
-func TestServerRejectsAPIToken(t *testing.T) {
-	cfg := testMemoryConfig()
-	cfg.Server.APIToken = "x"
-	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-
-	srv, err := New(cfg, logger)
-	if err == nil {
-		_ = srv.closeBackend()
-		_ = srv.httpLn.Close()
-		t.Fatal("expected New to reject configured API token until M5.3")
-	}
-	const wantMsg = "API token auth is not implemented until M5.3; unset RATELIMITD_API_TOKEN"
-	if !strings.Contains(err.Error(), wantMsg) {
-		t.Fatalf("err = %q, want substring %q", err.Error(), wantMsg)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nadarallen/ratelimitd/internal/auth"
 	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/internal/service"
 )
@@ -74,7 +75,8 @@ func NewHandler(c *service.Checker, ready ReadyFunc, opts Options) http.Handler 
 	}
 
 	return metricsMiddleware(opts.Observer,
-		requestLogMiddleware(opts.Logger, recoverMiddleware(opts.Logger, mux)))
+		auth.HTTPMiddleware(opts.Token,
+			requestLogMiddleware(opts.Logger, recoverMiddleware(opts.Logger, mux))))
 }
 
 func (h *handler) handleCheck(w http.ResponseWriter, r *http.Request) {
