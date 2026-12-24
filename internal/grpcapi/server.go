@@ -4,9 +4,11 @@ package grpcapi
 import (
 	"context"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	ratelimitdv1 "github.com/nadarallen/ratelimitd/gen/ratelimitd/v1"
+	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/internal/service"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -49,6 +51,21 @@ func (s *rateLimitServer) Check(ctx context.Context, req *ratelimitdv1.CheckRequ
 		ResetAfter: durationpb.New(result.ResetAfter),
 		Degraded:   result.Degraded,
 	}, nil
+}
+
+// UnaryMetrics records request duration and gRPC status code on m.
+func UnaryMetrics(m *metrics.Metrics) grpc.UnaryServerInterceptor {
+	if m == nil {
+		return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			return handler(ctx, req)
+		}
+	}
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		start := time.Now()
+		resp, err := handler(ctx, req)
+		m.ObserveRequest("grpc", status.Code(err).String(), time.Since(start))
+		return resp, err
+	}
 }
 
 // UnaryAuth is intentionally a no-op until bearer-token auth is implemented in M5.3.

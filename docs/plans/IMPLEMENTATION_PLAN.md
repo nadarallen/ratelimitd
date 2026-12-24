@@ -364,7 +364,7 @@ Health service (`grpc/health`) and reflection registered in `internal/server`; h
 
 ## M5 — Observability, auth, fail mode (4 h)
 
-### - [ ] M5.1 Prometheus metrics (FR-13)
+### - [x] M5.1 Prometheus metrics (FR-13)
 **Files:** `internal/metrics/metrics.go`, `internal/metrics/metrics_test.go`; instrument `service`, `httpapi`, `grpcapi`, `memory` gauge via a callback
 **Signatures:**
 ```go

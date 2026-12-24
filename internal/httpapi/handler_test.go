@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/nadarallen/ratelimitd/clock"
+	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/internal/service"
 	"github.com/nadarallen/ratelimitd/ratelimit"
 	"github.com/nadarallen/ratelimitd/ratelimit/memory"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 type stubLimiter struct {
@@ -57,7 +59,7 @@ func TestCheckAllowed(t *testing.T) {
 			ResetAfter: 1200 * time.Millisecond,
 		},
 	}
-	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{})
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true, nil), nil, Options{})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"user:42","cost":1}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -100,7 +102,7 @@ func TestCheckDenied(t *testing.T) {
 			ResetAfter: 12 * time.Second,
 		},
 	}
-	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{})
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true, nil), nil, Options{})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"user:42","cost":1}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -132,8 +134,8 @@ func TestCheckErrors(t *testing.T) {
 	mem := memory.New(memory.Options{Clock: clk, SweepInterval: -1})
 	t.Cleanup(func() { _ = mem.Close() })
 
-	failClosedChecker := service.NewChecker(defaultPolicies(), &stubLimiter{err: ratelimit.ErrBackend}, false)
-	memChecker := service.NewChecker(defaultPolicies(), mem, true)
+	failClosedChecker := service.NewChecker(defaultPolicies(), &stubLimiter{err: ratelimit.ErrBackend}, false, nil)
+	memChecker := service.NewChecker(defaultPolicies(), mem, true, nil)
 
 	oversized := `{"policy":"api-default","key":"` + strings.Repeat("a", 5<<10) + `"}`
 
@@ -294,7 +296,7 @@ func TestCheckErrors(t *testing.T) {
 }
 
 func TestHealthz(t *testing.T) {
-	h := NewHandler(service.NewChecker(defaultPolicies(), &stubLimiter{}, true), nil, Options{})
+	h := NewHandler(service.NewChecker(defaultPolicies(), &stubLimiter{}, true, nil), nil, Options{})
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -307,7 +309,7 @@ func TestHealthz(t *testing.T) {
 func TestReadyz(t *testing.T) {
 	t.Run("healthy", func(t *testing.T) {
 		h := NewHandler(
-			service.NewChecker(defaultPolicies(), &stubLimiter{}, true),
+			service.NewChecker(defaultPolicies(), &stubLimiter{}, true, nil),
 			func(context.Context) error { return nil },
 			Options{},
 		)
@@ -322,7 +324,7 @@ func TestReadyz(t *testing.T) {
 
 	t.Run("unhealthy", func(t *testing.T) {
 		h := NewHandler(
-			service.NewChecker(defaultPolicies(), &stubLimiter{}, true),
+			service.NewChecker(defaultPolicies(), &stubLimiter{}, true, nil),
 			func(context.Context) error { return errors.New("redis down") },
 			Options{},
 		)
@@ -338,7 +340,7 @@ func TestReadyz(t *testing.T) {
 	t.Run("timeout", func(t *testing.T) {
 		var sawDeadline bool
 		h := NewHandler(
-			service.NewChecker(defaultPolicies(), &stubLimiter{}, true),
+			service.NewChecker(defaultPolicies(), &stubLimiter{}, true, nil),
 			func(ctx context.Context) error {
 				_, sawDeadline = ctx.Deadline()
 				<-ctx.Done()
@@ -369,7 +371,7 @@ func TestCheckSubMillisecondCeiling(t *testing.T) {
 			ResetAfter: 1200 * time.Microsecond,
 		},
 	}
-	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{})
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true, nil), nil, Options{})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"u1","cost":1}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -396,7 +398,7 @@ func TestPanicRecovered(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
 	stub := &stubLimiter{panicVal: "secret-client-key-in-panic"}
-	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{Logger: logger})
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true, nil), nil, Options{Logger: logger})
 
 	// First request panics -> 500 JSON.
 	req := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"u1"}`))
@@ -434,7 +436,7 @@ func TestPanicRecovered(t *testing.T) {
 
 func TestPanicErrAbortHandlerRepanicked(t *testing.T) {
 	stub := &stubLimiter{panicVal: http.ErrAbortHandler}
-	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true), nil, Options{
+	h := NewHandler(service.NewChecker(defaultPolicies(), stub, true, nil), nil, Options{
 		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	})
 
@@ -456,7 +458,7 @@ func TestPanicErrAbortHandlerRepanicked(t *testing.T) {
 func TestKey256BytesAccepted(t *testing.T) {
 	m := memory.New(memory.Options{SweepInterval: -1})
 	t.Cleanup(func() { _ = m.Close() })
-	h := NewHandler(service.NewChecker(defaultPolicies(), m, true), nil, Options{})
+	h := NewHandler(service.NewChecker(defaultPolicies(), m, true, nil), nil, Options{})
 	req := httptest.NewRequest(http.MethodPost, "/v1/check",
 		strings.NewReader(`{"policy":"api-default","key":"`+strings.Repeat("a", 256)+`"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -464,5 +466,43 @@ func TestKey256BytesAccepted(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
+	}
+}
+
+func TestHTTPMetricsRecordedAndScraped(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	obs := metrics.New(reg)
+	m := memory.New(memory.Options{SweepInterval: -1})
+	t.Cleanup(func() { _ = m.Close() })
+	obs.SetMemoryKeysFunc(m.Len)
+
+	h := NewHandler(service.NewChecker(defaultPolicies(), m, true, obs), nil, Options{
+		Metrics:  obs.Handler(reg),
+		Observer: obs,
+	})
+
+	checkReq := httptest.NewRequest(http.MethodPost, "/v1/check", strings.NewReader(`{"policy":"api-default","key":"u1"}`))
+	checkReq.Header.Set("Content-Type", "application/json")
+	checkRec := httptest.NewRecorder()
+	h.ServeHTTP(checkRec, checkReq)
+	if checkRec.Code != http.StatusOK {
+		t.Fatalf("check status = %d, want 200", checkRec.Code)
+	}
+
+	scrapeReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	scrapeRec := httptest.NewRecorder()
+	h.ServeHTTP(scrapeRec, scrapeReq)
+	if scrapeRec.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d, want 200", scrapeRec.Code)
+	}
+	body := scrapeRec.Body.String()
+	for _, want := range []string{
+		`ratelimitd_decisions_total{algorithm="gcra",policy="api-default",result="allowed"} 1`,
+		`ratelimitd_request_duration_seconds_count{code="200",transport="http"} 1`,
+		`ratelimitd_memory_keys 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in /metrics output:\n%s", want, body)
+		}
 	}
 }

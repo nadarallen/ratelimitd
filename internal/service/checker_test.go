@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/ratelimit"
 	"github.com/nadarallen/ratelimitd/ratelimit/memory"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 type stubLimiter struct {
@@ -43,7 +46,7 @@ func testPolicies() map[string]ratelimit.Limit {
 }
 
 func TestCheckUnknownPolicy(t *testing.T) {
-	c := NewChecker(testPolicies(), &stubLimiter{}, true)
+	c := NewChecker(testPolicies(), &stubLimiter{}, true, nil)
 	_, err := c.Check(context.Background(), CheckRequest{Policy: "missing", Key: "user:1"})
 	if !errors.Is(err, ErrUnknownPolicy) {
 		t.Fatalf("got err=%v, want ErrUnknownPolicy", err)
@@ -54,7 +57,7 @@ func TestCheckDefaultsCostToOne(t *testing.T) {
 	stub := &stubLimiter{
 		dec: ratelimit.Decision{Allowed: true, Limit: 20, Remaining: 19},
 	}
-	c := NewChecker(testPolicies(), stub, true)
+	c := NewChecker(testPolicies(), stub, true, nil)
 	res, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: "user:42", Cost: 0})
 	if err != nil {
 		t.Fatalf("Check: %v", err)
@@ -71,7 +74,7 @@ func TestCheckNamespacesKey(t *testing.T) {
 	stub := &stubLimiter{
 		dec: ratelimit.Decision{Allowed: true, Limit: 20, Remaining: 19},
 	}
-	c := NewChecker(testPolicies(), stub, true)
+	c := NewChecker(testPolicies(), stub, true, nil)
 	_, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: "user:42", Cost: 1})
 	if err != nil {
 		t.Fatalf("Check: %v", err)
@@ -85,7 +88,7 @@ func TestCheckFailOpen(t *testing.T) {
 	stub := &stubLimiter{
 		err: fmt.Errorf("%w: connection refused", ratelimit.ErrBackend),
 	}
-	c := NewChecker(testPolicies(), stub, true)
+	c := NewChecker(testPolicies(), stub, true, nil)
 	res, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: "user:42", Cost: 1})
 	if err != nil {
 		t.Fatalf("expected nil error in fail-open mode, got %v", err)
@@ -99,7 +102,7 @@ func TestCheckFailClosed(t *testing.T) {
 	stub := &stubLimiter{
 		err: fmt.Errorf("%w: connection refused", ratelimit.ErrBackend),
 	}
-	c := NewChecker(testPolicies(), stub, false)
+	c := NewChecker(testPolicies(), stub, false, nil)
 	_, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: "user:42", Cost: 1})
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("got err=%v, want ErrUnavailable", err)
@@ -110,7 +113,7 @@ func TestCheckInvalidCostPassesThrough(t *testing.T) {
 	stub := &stubLimiter{
 		err: fmt.Errorf("%w: cost out of range", ratelimit.ErrInvalidCost),
 	}
-	c := NewChecker(testPolicies(), stub, true)
+	c := NewChecker(testPolicies(), stub, true, nil)
 	_, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: "user:42", Cost: -1})
 	if !errors.Is(err, ratelimit.ErrInvalidCost) {
 		t.Fatalf("got err=%v, want ErrInvalidCost", err)
@@ -121,7 +124,7 @@ func TestCheckLongKeyHashed(t *testing.T) {
 	stub := &stubLimiter{
 		dec: ratelimit.Decision{Allowed: true, Limit: 20, Remaining: 19},
 	}
-	c := NewChecker(testPolicies(), stub, true)
+	c := NewChecker(testPolicies(), stub, true, nil)
 
 	// "api-default:" is 12 bytes, so 244-byte key hits the 256-byte cap unhashed.
 	exactKey := strings.Repeat("a", ratelimit.MaxKeyLen-len("api-default:"))
@@ -156,7 +159,7 @@ func TestCheckLongKeysSharedPrefixSeparateBuckets(t *testing.T) {
 			Burst:     1,
 		},
 	}
-	c := NewChecker(policies, mem, false)
+	c := NewChecker(policies, mem, false, nil)
 
 	prefix := strings.Repeat("p", 200)
 	key1 := prefix + strings.Repeat("a", 56)
@@ -173,5 +176,49 @@ func TestCheckLongKeysSharedPrefixSeparateBuckets(t *testing.T) {
 	r2, err := c.Check(context.Background(), CheckRequest{Policy: "api-default", Key: key2, Cost: 1})
 	if err != nil || !r2.Allowed {
 		t.Fatalf("first key2 check = %+v, err=%v; want allowed (separate bucket)", r2, err)
+	}
+}
+
+func TestCheckRecordsMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := metrics.New(reg)
+
+	mem := memory.New(memory.Options{SweepInterval: -1})
+	t.Cleanup(func() { _ = mem.Close() })
+	policies := map[string]ratelimit.Limit{
+		"p1": {Algorithm: ratelimit.TokenBucket, Rate: 1, Period: time.Minute, Burst: 1},
+	}
+
+	c := NewChecker(policies, mem, true, m)
+	if _, err := c.Check(context.Background(), CheckRequest{Policy: "p1", Key: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Check(context.Background(), CheckRequest{Policy: "p1", Key: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Invalid cost should not record a backend error.
+	if _, err := c.Check(context.Background(), CheckRequest{Policy: "p1", Key: "k1", Cost: -1}); !errors.Is(err, ratelimit.ErrInvalidCost) {
+		t.Fatalf("got %v, want ErrInvalidCost", err)
+	}
+
+	// Fail-open records degraded decision and backend error.
+	degraded := NewChecker(policies, &stubLimiter{err: ratelimit.ErrBackend}, true, m)
+	if _, err := degraded.Check(context.Background(), CheckRequest{Policy: "p1", Key: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := `
+		# HELP ratelimitd_decisions_total Total rate-limit decisions by policy, algorithm, and result.
+		# TYPE ratelimitd_decisions_total counter
+		ratelimitd_decisions_total{algorithm="token_bucket",policy="p1",result="allowed"} 1
+		ratelimitd_decisions_total{algorithm="token_bucket",policy="p1",result="degraded"} 1
+		ratelimitd_decisions_total{algorithm="token_bucket",policy="p1",result="denied"} 1
+		# HELP ratelimitd_backend_errors_total Total rate-limit backend errors by backend and error kind.
+		# TYPE ratelimitd_backend_errors_total counter
+		ratelimitd_backend_errors_total{backend="custom",kind="error"} 1
+	`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(want),
+		"ratelimitd_decisions_total", "ratelimitd_backend_errors_total"); err != nil {
+		t.Fatalf("metrics mismatch: %v", err)
 	}
 }

@@ -9,8 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"time"
 
+	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/ratelimit"
+	"github.com/nadarallen/ratelimitd/ratelimit/memory"
+	"github.com/nadarallen/ratelimitd/ratelimit/redisstore"
 )
 
 var (
@@ -40,14 +44,29 @@ type Checker struct {
 	policies map[string]ratelimit.Limit
 	limiter  ratelimit.Limiter
 	failOpen bool
+	metrics  *metrics.Metrics
+	backend  string
 }
 
-// NewChecker creates a Checker for policies using l.
-func NewChecker(policies map[string]ratelimit.Limit, l ratelimit.Limiter, failOpen bool) *Checker {
+// NewChecker creates a Checker for policies using l. m may be nil.
+func NewChecker(policies map[string]ratelimit.Limit, l ratelimit.Limiter, failOpen bool, m *metrics.Metrics) *Checker {
 	return &Checker{
 		policies: maps.Clone(policies),
 		limiter:  l,
 		failOpen: failOpen,
+		metrics:  m,
+		backend:  backendName(l),
+	}
+}
+
+func backendName(l ratelimit.Limiter) string {
+	switch l.(type) {
+	case *memory.Store:
+		return "memory"
+	case *redisstore.Store:
+		return "redis"
+	default:
+		return "custom"
 	}
 }
 
@@ -73,14 +92,18 @@ func (c *Checker) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 		sum := sha256.Sum256([]byte(r.Key))
 		storeKey = r.Policy + "#" + hex.EncodeToString(sum[:])
 	}
+	start := time.Now()
 	dec, err := c.limiter.Allow(ctx, storeKey, limit, cost)
+	dur := time.Since(start)
 	if err != nil {
 		if errors.Is(err, ratelimit.ErrInvalidKey) ||
 			errors.Is(err, ratelimit.ErrInvalidCost) ||
 			errors.Is(err, ratelimit.ErrInvalidLimit) {
 			return CheckResult{}, err
 		}
+		c.metrics.ObserveBackend(c.backend, limit.Algorithm, dur, err)
 		if c.failOpen {
+			c.metrics.ObserveDecision(r.Policy, limit.Algorithm, "degraded")
 			return CheckResult{
 				Decision: ratelimit.Decision{
 					Allowed:   true,
@@ -93,5 +116,11 @@ func (c *Checker) Check(ctx context.Context, r CheckRequest) (CheckResult, error
 		return CheckResult{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 
+	c.metrics.ObserveBackend(c.backend, limit.Algorithm, dur, nil)
+	result := "denied"
+	if dec.Allowed {
+		result = "allowed"
+	}
+	c.metrics.ObserveDecision(r.Policy, limit.Algorithm, result)
 	return CheckResult{Decision: dec}, nil
 }

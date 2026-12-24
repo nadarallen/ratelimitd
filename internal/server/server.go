@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
 	ratelimitdv1 "github.com/nadarallen/ratelimitd/gen/ratelimitd/v1"
 	"github.com/nadarallen/ratelimitd/internal/config"
 	"github.com/nadarallen/ratelimitd/internal/grpcapi"
 	"github.com/nadarallen/ratelimitd/internal/httpapi"
+	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/internal/service"
 	"github.com/nadarallen/ratelimitd/ratelimit"
 	"github.com/nadarallen/ratelimitd/ratelimit/memory"
@@ -151,11 +153,18 @@ func newWithLimiter(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	checker := service.NewChecker(limits, limiter, cfg.OnBackendError == "allow")
+	reg := prometheus.NewRegistry()
+	m := metrics.New(reg)
+	if mem, ok := limiter.(*memory.Store); ok {
+		m.SetMemoryKeysFunc(mem.Len)
+	}
+	checker := service.NewChecker(limits, limiter, cfg.OnBackendError == "allow", m)
 
 	httpHandler := httpapi.NewHandler(checker, ready, httpapi.Options{
-		Token:  cfg.Server.APIToken,
-		Logger: logger,
+		Token:    cfg.Server.APIToken,
+		Metrics:  m.Handler(reg),
+		Observer: m,
+		Logger:   logger,
 	})
 
 	httpLn, err := net.Listen("tcp", cfg.Server.HTTPAddr)
@@ -190,6 +199,7 @@ func newWithLimiter(
 			PermitWithoutStream: true,
 		}),
 		grpc.ChainUnaryInterceptor(
+			grpcapi.UnaryMetrics(m),
 			grpcapi.UnaryRecover(logger),
 			grpcapi.UnaryAuth(cfg.Server.APIToken),
 		),

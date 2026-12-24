@@ -16,9 +16,12 @@ import (
 	"github.com/nadarallen/ratelimitd/clock"
 	ratelimitdv1 "github.com/nadarallen/ratelimitd/gen/ratelimitd/v1"
 	"github.com/nadarallen/ratelimitd/internal/httpapi"
+	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/internal/service"
 	"github.com/nadarallen/ratelimitd/ratelimit"
 	"github.com/nadarallen/ratelimitd/ratelimit/memory"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -37,7 +40,7 @@ func testChecker(t *testing.T, limiter ratelimit.Limiter, failOpen bool) *servic
 			Period:    time.Minute,
 			Burst:     1,
 		},
-	}, limiter, failOpen)
+	}, limiter, failOpen, nil)
 }
 
 func newBufconnClient(t *testing.T, checker *service.Checker) ratelimitdv1.RateLimitServiceClient {
@@ -227,7 +230,7 @@ func TestHTTPAndGRPCAgree(t *testing.T) {
 		"fail open": errorLimiter{err: errors.New("backend failure")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			checker := service.NewChecker(limits, limiter, true)
+			checker := service.NewChecker(limits, limiter, true, nil)
 			client := newBufconnClient(t, checker)
 			handler := httpapi.NewHandler(checker, nil, httpapi.Options{})
 
@@ -346,5 +349,46 @@ func TestGRPCStreamPanicRecovered(t *testing.T) {
 	}
 	if strings.Contains(logs, "secret-stream-panic-value") {
 		t.Fatalf("panic log leaked panic value: %s", logs)
+	}
+}
+
+func TestGRPCUnaryMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m := metrics.New(reg)
+	store := memory.New(memory.Options{SweepInterval: -1})
+	t.Cleanup(func() { _ = store.Close() })
+
+	listener := bufconn.Listen(1 << 20)
+	server := grpc.NewServer(grpc.UnaryInterceptor(UnaryMetrics(m)))
+	Register(server, service.NewChecker(map[string]ratelimit.Limit{
+		testPolicy: {Algorithm: ratelimit.TokenBucket, Rate: 1, Period: time.Minute, Burst: 1},
+	}, store, false, m))
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = listener.Close()
+	})
+
+	conn, err := grpc.NewClient(
+		"passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+			return listener.Dial()
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	client := ratelimitdv1.NewRateLimitServiceClient(conn)
+	if _, err := client.Check(context.Background(), &ratelimitdv1.CheckRequest{Policy: testPolicy, Key: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Check(context.Background(), &ratelimitdv1.CheckRequest{Policy: "missing", Key: "k"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("err = %v, want NotFound", err)
+	}
+	if n := testutil.CollectAndCount(reg, "ratelimitd_request_duration_seconds"); n != 2 {
+		t.Fatalf("request duration label sets = %d, want 2 (OK and NotFound)", n)
 	}
 }

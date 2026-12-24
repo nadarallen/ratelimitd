@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nadarallen/ratelimitd/internal/metrics"
 	"github.com/nadarallen/ratelimitd/internal/service"
 )
 
@@ -28,9 +29,10 @@ type ReadyFunc func(ctx context.Context) error
 
 // Options configures the HTTP handler.
 type Options struct {
-	Token   string
-	Metrics http.Handler
-	Logger  *slog.Logger
+	Token    string
+	Metrics  http.Handler
+	Observer *metrics.Metrics
+	Logger   *slog.Logger
 }
 
 type handler struct {
@@ -71,7 +73,7 @@ func NewHandler(c *service.Checker, ready ReadyFunc, opts Options) http.Handler 
 		mux.Handle("GET /metrics", opts.Metrics)
 	}
 
-	return recoverMiddleware(opts.Logger, mux)
+	return metricsMiddleware(opts.Observer, recoverMiddleware(opts.Logger, mux))
 }
 
 func (h *handler) handleCheck(w http.ResponseWriter, r *http.Request) {
