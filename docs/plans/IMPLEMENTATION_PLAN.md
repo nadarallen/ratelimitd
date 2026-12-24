@@ -408,7 +408,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 **Acceptance:** `go test -race ./internal/auth/ ./internal/httpapi/ ./internal/grpcapi/`
 **Done when:** tests pass.
 
-### - [ ] M5.4 Fail-mode end-to-end (FR-14)
+### - [x] M5.4 Fail-mode end-to-end (FR-14)
 **Files:** `internal/server/server_test.go` (extend)
 **Tests:**
 - `TestFailOpenWhenRedisDies` — miniredis backend; close miniredis; `/v1/check` → 200 `allowed:true, degraded:true`; `ratelimitd_decisions_total{result="degraded"}` incremented; `/readyz` → 503.

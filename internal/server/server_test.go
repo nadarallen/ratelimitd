@@ -612,119 +612,134 @@ func TestServerShutdownTimeoutClosesConnections(t *testing.T) {
 	}
 }
 
-func TestServerMiniredisOutage(t *testing.T) {
-	tests := []struct {
-		name           string
-		onBackendError string
-		wantStatus     int
-		wantCode       string
-	}{
-		{
-			name:           "fail-open",
-			onBackendError: "allow",
-			wantStatus:     http.StatusOK,
-		},
-		{
-			name:           "fail-closed",
-			onBackendError: "deny",
-			wantStatus:     http.StatusServiceUnavailable,
-			wantCode:       "unavailable",
+func TestFailOpenWhenRedisDies(t *testing.T) {
+	testRedisFailureMode(t, "allow")
+}
+
+func TestFailClosedWhenRedisDies(t *testing.T) {
+	testRedisFailureMode(t, "deny")
+}
+
+func testRedisFailureMode(t *testing.T, onBackendError string) {
+	t.Helper()
+
+	mr := miniredis.RunT(t)
+	cfg := testMemoryConfig()
+	cfg.Backend = config.BackendConfig{
+		Type: "redis",
+		Redis: config.RedisConfig{
+			Addr:      mr.Addr(),
+			Timeout:   50 * time.Millisecond,
+			KeyPrefix: "rld",
 		},
 	}
+	cfg.OnBackendError = onBackendError
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			mr := miniredis.RunT(t)
-			cfg := testMemoryConfig()
-			cfg.Backend = config.BackendConfig{
-				Type: "redis",
-				Redis: config.RedisConfig{
-					Addr:      mr.Addr(),
-					Timeout:   50 * time.Millisecond,
-					KeyPrefix: "rld",
-				},
-			}
-			cfg.OnBackendError = tc.onBackendError
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	srv, err := New(cfg, logger)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 
-			logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-			srv, err := New(cfg, logger)
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
+	ctx, cancel := context.WithCancel(context.Background())
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- srv.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-runErrCh; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
 
-			ctx, cancel := context.WithCancel(context.Background())
-			runErrCh := make(chan error, 1)
-			go func() {
-				runErrCh <- srv.Run(ctx)
-			}()
-			t.Cleanup(func() {
-				cancel()
-				if err := <-runErrCh; err != nil {
-					t.Errorf("Run: %v", err)
-				}
-			})
+	healthyResp, err := doCheckRequest(ctx, srv.HTTPAddr(), `{"policy":"burst2","key":"u1"}`)
+	if err != nil {
+		t.Fatalf("healthy check: %v", err)
+	}
+	var healthyBody struct {
+		Allowed  bool `json:"allowed"`
+		Degraded bool `json:"degraded"`
+	}
+	if err := json.NewDecoder(healthyResp.Body).Decode(&healthyBody); err != nil {
+		_ = healthyResp.Body.Close()
+		t.Fatalf("decode healthy check: %v", err)
+	}
+	_ = healthyResp.Body.Close()
+	if healthyResp.StatusCode != http.StatusOK || !healthyBody.Allowed || healthyBody.Degraded {
+		t.Fatalf("healthy check = status %d, body %+v; want 200, allowed=true, degraded=false",
+			healthyResp.StatusCode, healthyBody)
+	}
 
-			// Healthy check before outage.
-			resp, err := doCheckRequest(ctx, srv.HTTPAddr(), `{"policy":"burst2","key":"u1"}`)
-			if err != nil {
-				t.Fatalf("healthy check: %v", err)
-			}
-			_ = resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("healthy status = %d, want 200", resp.StatusCode)
-			}
+	mr.Close()
 
-			// Simulate Redis outage.
-			mr.Close()
+	outageResp, err := doCheckRequest(ctx, srv.HTTPAddr(), `{"policy":"burst2","key":"u1"}`)
+	if err != nil {
+		t.Fatalf("outage check: %v", err)
+	}
+	defer func() { _ = outageResp.Body.Close() }()
 
-			readyReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+srv.HTTPAddr()+"/readyz", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			readyClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-			readyResp, err := readyClient.Do(readyReq)
-			if err != nil {
-				t.Fatalf("readyz: %v", err)
-			}
-			_ = readyResp.Body.Close()
-			if readyResp.StatusCode != http.StatusServiceUnavailable {
-				t.Fatalf("readyz during outage = %d, want 503", readyResp.StatusCode)
-			}
+	if onBackendError == "allow" {
+		var body struct {
+			Allowed   bool  `json:"allowed"`
+			Degraded  bool  `json:"degraded"`
+			Remaining int64 `json:"remaining"`
+		}
+		if err := json.NewDecoder(outageResp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode degraded check: %v", err)
+		}
+		if outageResp.StatusCode != http.StatusOK || !body.Allowed || !body.Degraded || body.Remaining != -1 {
+			t.Fatalf("degraded check = status %d, body %+v; want 200, allowed=true, degraded=true, remaining=-1",
+				outageResp.StatusCode, body)
+		}
 
-			outageResp, err := doCheckRequest(ctx, srv.HTTPAddr(), `{"policy":"burst2","key":"u1"}`)
-			if err != nil {
-				t.Fatalf("outage check: %v", err)
-			}
-			defer func() { _ = outageResp.Body.Close() }()
-			if outageResp.StatusCode != tc.wantStatus {
-				t.Fatalf("outage status = %d, want %d", outageResp.StatusCode, tc.wantStatus)
-			}
-			if tc.onBackendError == "allow" {
-				var body struct {
-					Allowed   bool  `json:"allowed"`
-					Degraded  bool  `json:"degraded"`
-					Remaining int64 `json:"remaining"`
-				}
-				if err := json.NewDecoder(outageResp.Body).Decode(&body); err != nil {
-					t.Fatal(err)
-				}
-				if !body.Allowed || !body.Degraded || body.Remaining != -1 {
-					t.Fatalf("degraded body = %+v, want allowed=true degraded=true remaining=-1", body)
-				}
-			} else {
-				var eb struct {
-					Error struct {
-						Code string `json:"code"`
-					} `json:"error"`
-				}
-				if err := json.NewDecoder(outageResp.Body).Decode(&eb); err != nil {
-					t.Fatal(err)
-				}
-				if eb.Error.Code != tc.wantCode {
-					t.Fatalf("error.code = %q, want %q", eb.Error.Code, tc.wantCode)
-				}
-			}
-		})
+		metricsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+srv.HTTPAddr()+"/metrics", nil)
+		if err != nil {
+			t.Fatalf("create metrics request: %v", err)
+		}
+		metricsResp, err := http.DefaultClient.Do(metricsReq)
+		if err != nil {
+			t.Fatalf("GET /metrics: %v", err)
+		}
+		metricsBody, err := io.ReadAll(metricsResp.Body)
+		_ = metricsResp.Body.Close()
+		if err != nil {
+			t.Fatalf("read /metrics: %v", err)
+		}
+		if metricsResp.StatusCode != http.StatusOK {
+			t.Fatalf("/metrics status = %d, want 200", metricsResp.StatusCode)
+		}
+		const wantMetric = `ratelimitd_decisions_total{algorithm="token_bucket",policy="burst2",result="degraded"} 1`
+		if !strings.Contains(string(metricsBody), wantMetric) {
+			t.Fatalf("/metrics missing %q", wantMetric)
+		}
+	} else {
+		var eb struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.NewDecoder(outageResp.Body).Decode(&eb); err != nil {
+			t.Fatalf("decode fail-closed check: %v", err)
+		}
+		if outageResp.StatusCode != http.StatusServiceUnavailable || eb.Error.Code != "unavailable" {
+			t.Fatalf("fail-closed check = status %d, error.code %q; want 503, unavailable",
+				outageResp.StatusCode, eb.Error.Code)
+		}
+	}
+
+	readyReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+srv.HTTPAddr()+"/readyz", nil)
+	if err != nil {
+		t.Fatalf("create readyz request: %v", err)
+	}
+	readyClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	readyResp, err := readyClient.Do(readyReq)
+	if err != nil {
+		t.Fatalf("GET /readyz: %v", err)
+	}
+	_ = readyResp.Body.Close()
+	if readyResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz during outage = %d, want 503", readyResp.StatusCode)
 	}
 }
 
