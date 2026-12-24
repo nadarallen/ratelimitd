@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,13 @@ import (
 
 	"github.com/nadarallen/ratelimitd/internal/metrics"
 )
+
+type checkLogFields struct {
+	policy string
+	key    string
+}
+
+type checkLogContextKey struct{}
 
 type statusRecorder struct {
 	http.ResponseWriter
@@ -23,6 +31,36 @@ func (r *statusRecorder) WriteHeader(code int) {
 
 func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
+}
+
+func requestLogMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/check" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		fields := &checkLogFields{}
+		ctx := context.WithValue(r.Context(), checkLogContextKey{}, fields)
+		r = r.WithContext(ctx)
+
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		start := time.Now()
+		defer func() {
+			if logger.Enabled(ctx, slog.LevelDebug) {
+				logger.LogAttrs(ctx, slog.LevelDebug, "http request",
+					slog.String("policy", fields.policy),
+					slog.Int("status", rec.status),
+					slog.Duration("latency", time.Since(start)),
+					slog.String("key", fields.key),
+				)
+			}
+		}()
+		next.ServeHTTP(rec, r)
+	})
 }
 
 func metricsMiddleware(obs *metrics.Metrics, next http.Handler) http.Handler {

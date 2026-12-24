@@ -92,6 +92,49 @@ func TestCheckAllowed(t *testing.T) {
 	}
 }
 
+func TestRequestLogOmitsKeyAtInfo(t *testing.T) {
+	const key = "user:key-for-log-test"
+
+	makeRequest := func(logger *slog.Logger) string {
+		t.Helper()
+		stub := &stubLimiter{
+			dec: ratelimit.Decision{Allowed: true, Limit: 20, Remaining: 19},
+		}
+		h := NewHandler(service.NewChecker(defaultPolicies(), stub, true, nil), nil, Options{Logger: logger})
+		req := httptest.NewRequest(http.MethodPost, "/v1/check",
+			strings.NewReader(`{"policy":"api-default","key":"`+key+`","cost":1}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	var infoBuf bytes.Buffer
+	infoLogger := slog.New(slog.NewJSONHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	_ = makeRequest(infoLogger)
+	if strings.Contains(infoBuf.String(), key) {
+		t.Fatalf("info log contains request key: %s", infoBuf.String())
+	}
+
+	var debugBuf bytes.Buffer
+	debugLogger := slog.New(slog.NewJSONHandler(&debugBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	_ = makeRequest(debugLogger)
+	line := debugBuf.String()
+	for _, want := range []string{
+		`"policy":"api-default"`,
+		`"status":200`,
+		`"latency":`,
+		`"key":"` + key + `"`,
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("debug request log missing %q: %s", want, line)
+		}
+	}
+}
+
 func TestCheckDenied(t *testing.T) {
 	stub := &stubLimiter{
 		dec: ratelimit.Decision{

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -246,13 +247,17 @@ func (s *Server) GRPCAddr() string {
 // Run serves HTTP and gRPC traffic until ctx is cancelled, then gracefully
 // drains in-flight requests and closes the backend.
 func (s *Server) Run(ctx context.Context) error {
+	policies := make([]string, 0, len(s.cfg.Policies))
+	for _, policy := range s.cfg.Policies {
+		policies = append(policies, policy.Name)
+	}
+	sort.Strings(policies)
 	s.logger.Info("ratelimitd starting",
 		"http_addr", s.HTTPAddr(),
 		"grpc_addr", s.GRPCAddr(),
 		"backend", s.cfg.Backend.Type,
-		"policies", len(s.cfg.Policies),
-		// TODO(M5.3): restore s.cfg.Server.APIToken != "" once auth is implemented.
-		"auth_enabled", false,
+		"policies", policies,
+		"auth_enabled", s.cfg.Server.APIToken != "",
 	)
 
 	s.updateHealth(context.Background())

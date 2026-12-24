@@ -73,7 +73,8 @@ func NewHandler(c *service.Checker, ready ReadyFunc, opts Options) http.Handler 
 		mux.Handle("GET /metrics", opts.Metrics)
 	}
 
-	return metricsMiddleware(opts.Observer, recoverMiddleware(opts.Logger, mux))
+	return metricsMiddleware(opts.Observer,
+		requestLogMiddleware(opts.Logger, recoverMiddleware(opts.Logger, mux)))
 }
 
 func (h *handler) handleCheck(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +112,10 @@ func (h *handler) handleCheck(w http.ResponseWriter, r *http.Request) {
 	if err := dec.Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_argument", "malformed JSON request body")
 		return
+	}
+	if fields, ok := r.Context().Value(checkLogContextKey{}).(*checkLogFields); ok {
+		fields.policy = req.Policy
+		fields.key = req.Key
 	}
 
 	// Reject trailing data after the single JSON object.

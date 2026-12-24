@@ -307,8 +307,19 @@ func TestServerRejectsAPIToken(t *testing.T) {
 	if !strings.Contains(err.Error(), wantMsg) {
 		t.Fatalf("err = %q, want substring %q", err.Error(), wantMsg)
 	}
+}
 
-	// Even if constructed internally via newWithLimiter, Run must never log auth_enabled:true.
+func TestStartupLogNeverContainsToken(t *testing.T) {
+	cfg := testMemoryConfig()
+	cfg.Server.APIToken = "s3cret-test"
+	cfg.Backend.Redis.Password = "redis-password-test"
+	cfg.Policies = append(cfg.Policies, config.PolicyConfig{
+		Name:      "alpha",
+		Algorithm: "gcra",
+		Rate:      2,
+		Period:    time.Second,
+		Burst:     2,
+	})
 	limits, err := cfg.Limits()
 	if err != nil {
 		t.Fatal(err)
@@ -321,13 +332,32 @@ func TestServerRejectsAPIToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newWithLimiter: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := internalSrv.limiter.Close(); err != nil {
+			t.Errorf("close limiter: %v", err)
+		}
+		_ = internalSrv.httpLn.Close()
+		_ = internalSrv.grpcLn.Close()
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := internalSrv.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if strings.Contains(logBuf.String(), `"auth_enabled":true`) {
-		t.Fatalf("Run logged auth_enabled:true: %s", logBuf.String())
+	output := logBuf.String()
+	for _, secret := range []string{"s3cret-test", "redis-password-test"} {
+		if strings.Contains(output, secret) {
+			t.Fatalf("startup log contains secret %q: %s", secret, output)
+		}
+	}
+	for _, want := range []string{
+		`"auth_enabled":true`,
+		`"backend":"memory"`,
+		`"policies":["alpha","burst2"]`,
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("startup log missing %q: %s", want, output)
+		}
 	}
 }
 

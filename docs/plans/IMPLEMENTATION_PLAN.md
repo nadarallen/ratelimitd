@@ -384,7 +384,7 @@ Names and labels exactly as ARCHITECTURE §8. A nil `*Metrics` is safe to call (
 **Acceptance:** `go test -race ./internal/metrics/ ./internal/service/ ./internal/httpapi/`
 **Done when:** tests pass.
 
-### - [ ] M5.2 Structured logging (NFR-12)
+### - [x] M5.2 Structured logging (NFR-12)
 **Files:** `cmd/ratelimitd/main.go`, `internal/httpapi/middleware.go`, `internal/server/server.go`
 **Behaviour:** `slog.NewJSONHandler(os.Stderr)` with configured level; request log at `debug` includes policy and
 latency; key only at `debug`; startup log lists policies, backend type and whether auth is enabled (never the token).
