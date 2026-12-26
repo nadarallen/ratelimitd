@@ -217,7 +217,7 @@ deterministic. Miniredis TTLs are advanced with `mr.FastForward` in step with th
 server:
   http_addr: ":8080"
   grpc_addr: ":9090"
-  shutdown_timeout: 10s
+  shutdown_timeout: 8s
 backend:
   type: redis            # redis | memory
   redis:
@@ -256,9 +256,10 @@ type CheckResult   struct { ratelimit.Decision; Degraded bool }
 func NewChecker(policies map[string]ratelimit.Limit, l ratelimit.Limiter, failOpen bool, m *metrics.Metrics) *Checker
 func (c *Checker) Check(ctx context.Context, r CheckRequest) (CheckResult, error)
 ```
-Store key = `{policy}:{key}`. Errors: `ErrUnknownPolicy`; `ratelimit.ErrInvalid*` pass through.
+Store key = `{policy}:{key}` when that is at most 256 bytes, else `{policy}#{sha256hex(key)}` (policy names match `^[a-z0-9][a-z0-9_-]{0,62}$`, so the forms cannot collide; client keys up to 256 bytes are accepted, NFR-05). Errors: `ErrUnknownPolicy`; `ratelimit.ErrInvalid*` pass through.
 On `ErrBackend`/`ErrCapacity`/context deadline: fail-open → `Allowed: true, Degraded: true, Remaining: -1`
 (the one place `Remaining` is -1, meaning unknown); fail-closed → `ErrUnavailable`.
+Errors caused by a caller-cancelled or already-expired context are not counted as backend errors or degraded decisions; limiter timeouts with a live caller context are.
 
 ## 7. API contracts
 
@@ -304,8 +305,12 @@ message CheckResponse {
 }
 ```
 Status codes: `InvalidArgument`, `NotFound` (policy), `Unauthenticated`, `Unavailable` (fail-closed),
-`DeadlineExceeded`. Auth: metadata `authorization: Bearer <token>`. Also registers `grpc.health.v1.Health`
+`DeadlineExceeded` (raised by the caller's own gRPC deadline; a backend timeout follows `on_backend_error`). One exception to HTTP parity: a `key` (or `policy`) that is not valid UTF-8 is rejected by the
+protobuf runtime before the handler runs, so the client gets `Internal` (not `InvalidArgument`) and nothing reaches
+the store. Auth: metadata `authorization: Bearer <token>`. Also registers `grpc.health.v1.Health`
 (serving status follows `/readyz`) and server reflection.
+Fixed server limits: received message 4 KiB, header list 1 MiB, 250 concurrent streams per connection, idle
+connections closed after 5 min, client keepalive pings no more often than every 10 s (allowed without streams).
 
 ### 7.3 Envoy external rate limit (stretch, ST-01)
 Implements `envoy.service.ratelimit.v3.RateLimitService/ShouldRateLimit` on the same gRPC server.
@@ -343,7 +348,18 @@ Never label by key (unbounded cardinality). Policy names are bounded by config.
 - Redis errors, timeouts and `NOSCRIPT` after the fallback all become `ErrBackend` (wrapping the cause).
   Each call uses `context.WithTimeout(ctx, opts.Timeout)`.
 - Service maps errors to HTTP/gRPC codes in exactly one function per transport (`toHTTP`, `toStatus`).
-- Panics in handlers are recovered by middleware/interceptor → 500/`Internal`, logged with a stack at `error`.
+- Panics in handlers are recovered by middleware/interceptor → 500/`Internal`, logged at `error`. HTTP logs the
+  stack; the gRPC unary interceptor logs only the method name. Neither logs the request or the panic value.
+- Shutdown order: health goes `NOT_SERVING` (`health.Server.Shutdown`), both transports drain within
+  `shutdown_timeout`, and streaming RPCs (health `Watch`, reflection) are ended after 100 ms. A stream client
+  that stops reading can still hold shutdown until the force-stop at `shutdown_timeout`, which then returns an error.
+  Work still running at the timeout is force-stopped, logged and returned as an error. The backend is closed only
+  after all handlers return (waited for up to 500 ms more; otherwise it is left to process exit).
+- Keep `shutdown_timeout` below the container's stop grace period (`docker stop` and Compose default to 10 s; the
+  default `shutdown_timeout` is 8 s), leaving at least a second of margin, or SIGKILL can arrive first.
+- Readiness follows the backend ping even under `on_backend_error: allow`: a Redis outage turns `/readyz` to 503 and
+  gRPC health to `NOT_SERVING` on every replica, so a health-gated load balancer stops sending traffic and fail-open
+  never takes effect for callers behind it. Gate on `/healthz` (liveness) if fail-open must hold.
 - Startup fails fast on invalid config or (in `redis` mode) if scripts cannot be loaded.
 
 ## 10. Security model
@@ -397,7 +413,7 @@ Never label by key (unbounded cardinality). Policy names are bounded by config.
 | Equivalence | GCRA ≡ token bucket property test over random schedules (fixed seed). | `ratelimit/algo` |
 | Backends | One conformance suite run against memory (fake clock) and Redis (miniredis + fake clock). | `ratelimittest`, both stores |
 | Concurrency | 200 goroutines × 1 request on one key → exactly `B` allowed; run with `-race`. | memory, redisstore |
-| Integration | testcontainers Redis 7: conformance suite, real `EVALSHA`/`NOSCRIPT` recovery, two `Store`s on one Redis never jointly exceed the limit, TTLs set. | `//go:build integration` |
+| Integration | testcontainers Redis 8.2: conformance suite, real `EVALSHA`/`NOSCRIPT` recovery, two `Store`s on one Redis never jointly exceed the limit, TTLs set. | `//go:build integration` |
 | Service | `Checker` with a stub `Limiter` that returns errors → fail-open/closed behaviour. | `internal/service` |
 | Transports | `httptest` for HTTP; `bufconn` for gRPC; golden JSON for responses. | `internal/httpapi`, `internal/grpcapi` |
 | End-to-end | `internal/server` test starts the full server on random ports with the memory backend. | `internal/server` |

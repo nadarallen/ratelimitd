@@ -1,0 +1,7 @@
+backend:
+  type: memory
+policies:
+  - name: api
+    algorithm: fixed_window
+    rate: 10
+    period: 1s

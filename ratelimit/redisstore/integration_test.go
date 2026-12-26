@@ -23,7 +23,7 @@ import (
 func startRedisContainer(t *testing.T) (*tcredis.RedisContainer, string) {
 	t.Helper()
 	ctx := context.Background()
-	ctr, err := tcredis.Run(ctx, "redis:7.4-alpine")
+	ctr, err := tcredis.Run(ctx, "redis:8.2-alpine")
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatalf("start redis container: %v", err)
