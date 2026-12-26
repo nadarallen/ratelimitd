@@ -476,7 +476,7 @@ using `GITHUB_TOKEN` (`permissions: packages: write`), multi-arch `linux/amd64,l
 
 ## M8 — Benchmarks, demo and README (4 h)
 
-### - [ ] M8.1 Go micro-benchmarks (FR-18, NFR-04)
+### - [x] M8.1 Go micro-benchmarks (FR-18, NFR-04)
 **Files:** `ratelimit/memory/bench_test.go`, `ratelimit/redisstore/bench_test.go` (miniredis and, under `integration`, real Redis), `ratelimit/algo/bench_test.go`
 **Benchmarks:** `BenchmarkAlgo/{token_bucket,gcra,sliding_window_log}`, `BenchmarkMemory/{alg}/{single_key,many_keys}` (with `b.RunParallel`), `BenchmarkRedis/{alg}` (real Redis, integration tag).
 **Acceptance:** `go test -run '^$' -bench . -benchmem ./ratelimit/...`
