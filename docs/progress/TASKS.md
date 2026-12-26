@@ -6,7 +6,7 @@
   one milestone per delegation, in its own worktree. Claude verifies (`make check`, race tests, gofmt,
   privacy/secret scan, deps vs ADR 0001, owned paths), runs an independent QA review from M1 on, asks the
   user before fast-forwarding and pushing `main`.
-- **Last verified state:** M0–M5 complete on `main`. M6–M8 complete and M7 CI/release files written (not yet run on GitHub), on branch `t3/ratelimitd-m6-m8`, nothing pushed.
+- **Last verified state (2026-12-26):** `main` holds M0–M2. M3–M8 are complete on the pushed, stacked branches `t3/ratelimitd-m3`, `-m4`, `-m5` and `-m6-m8` (the last one contains all of them), not merged. CI and release workflows are written but have not run on GitHub: CI runs on `main` and on pull requests only.
 - **Redis 8.2 move:** Moved Redis from `7.4-alpine` to `8.2-alpine` (AGPLv3 open-source license option vs RSALv2/SSPLv1 in 7.4).
 - **Next action:** Owner's decision on the merge and the first release tag.
 - **Blockers:** none recorded. M4 tooling is in GOPATH/bin: buf 1.76.0, protoc-gen-go v1.36.12, protoc-gen-go-grpc 1.6.2.
