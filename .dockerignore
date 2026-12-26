@@ -1,0 +1,11 @@
+.git
+.github
+docs
+.env*
+*.out
+coverage*
+bin/
+ratelimitd
+Dockerfile
+.dockerignore
+docker-compose*.yml

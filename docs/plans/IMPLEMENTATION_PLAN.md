@@ -420,7 +420,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 
 ## M6 — Packaging and load tests (4 h)
 
-### - [ ] M6.1 Dockerfile (NFR-10)
+### - [x] M6.1 Dockerfile (NFR-10)
 **Files:** `Dockerfile`, `.dockerignore`
 **Behaviour:** multi-stage: `golang:<stable>-alpine` builder with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"`, copy into
 `gcr.io/distroless/static-debian12:nonroot`; `EXPOSE 8080 9090`; config copied to `/etc/ratelimitd/config.yaml`.
