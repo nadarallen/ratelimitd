@@ -7,6 +7,7 @@
   privacy/secret scan, deps vs ADR 0001, owned paths), runs an independent QA review from M1 on, asks the
   user before fast-forwarding and pushing `main`.
 - **Last verified state:** M0–M5 complete on `main`. M6–M8.1 complete and M7 CI/release files written (not yet run on GitHub); M8.2 in progress (`scripts/demo.sh` written, README/screenshots pending), on branch `t3/ratelimitd-m6-m8`, nothing pushed.
+- **Redis 8.2 move:** Moved Redis from `7.4-alpine` to `8.2-alpine` (AGPLv3 open-source license option vs RSALv2/SSPLv1 in 7.4).
 - **Next action:** M8.2 (run `scripts/demo.sh`, capture screenshots, update `README.md`).
 - **Blockers:** none recorded. M4 tooling is in GOPATH/bin: buf 1.76.0, protoc-gen-go v1.36.12, protoc-gen-go-grpc 1.6.2.
 

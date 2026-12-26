@@ -252,7 +252,7 @@ round-trip exactly. Sliding log uses `ZREMRANGEBYSCORE key -inf (now-period)` in
 
 ### - [x] M2.4 Integration tests against real Redis (NFR-02)
 **Files:** `ratelimit/redisstore/integration_test.go` (`//go:build integration`)
-**Tests (testcontainers, `redis:7.4-alpine`):**
+**Tests (testcontainers, `redis:8.2-alpine`):**
 - `TestIntegrationConformance` — conformance suite against real Redis (real clock not needed: fake clock still supplies `now`; TTL-dependent scenarios use short periods and `Skip` the TTL scenario).
 - `TestIntegrationNoScriptRecovery` — `SCRIPT FLUSH`, then `Allow` still succeeds (EVAL fallback).
 - `TestIntegrationTwoStoresShareLimit` — two `Store`s with separate clients, 100 goroutines each on one key, burst 30 → total allowed == 30.
@@ -430,7 +430,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 
 ### - [x] M6.2 docker-compose stack (FR-16)
 **Files:** `docker-compose.yml`, `deploy/prometheus.yml`, `configs/ratelimitd.compose.yaml`
-**Behaviour:** services `redis` (`redis:7.4-alpine`, healthcheck `redis-cli ping`), `ratelimitd-a` (ports 8081/9091),
+**Behaviour:** services `redis` (`redis:8.2-alpine`, healthcheck `redis-cli ping`), `ratelimitd-a` (ports 8081/9091),
 `ratelimitd-b` (8082/9092), both `depends_on: redis: condition: service_healthy`, sharing Redis; `prometheus`
 (`prom/prometheus`, port 9095) scraping both. No secrets in the file; optional password through `${RATELIMITD_REDIS_PASSWORD:-}`.
 **Tests:** manual smoke script in the acceptance command.

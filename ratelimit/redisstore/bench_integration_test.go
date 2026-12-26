@@ -19,7 +19,7 @@ var sinkRedisDec ratelimit.Decision
 
 func BenchmarkRedis(b *testing.B) {
 	ctx := context.Background()
-	ctr, err := tcredis.Run(ctx, "redis:7.4-alpine")
+	ctr, err := tcredis.Run(ctx, "redis:8.2-alpine")
 	testcontainers.CleanupContainer(b, ctr)
 	if err != nil {
 		b.Fatalf("start redis container: %v", err)

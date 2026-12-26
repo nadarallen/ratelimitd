@@ -413,7 +413,7 @@ Never label by key (unbounded cardinality). Policy names are bounded by config.
 | Equivalence | GCRA ≡ token bucket property test over random schedules (fixed seed). | `ratelimit/algo` |
 | Backends | One conformance suite run against memory (fake clock) and Redis (miniredis + fake clock). | `ratelimittest`, both stores |
 | Concurrency | 200 goroutines × 1 request on one key → exactly `B` allowed; run with `-race`. | memory, redisstore |
-| Integration | testcontainers Redis 7: conformance suite, real `EVALSHA`/`NOSCRIPT` recovery, two `Store`s on one Redis never jointly exceed the limit, TTLs set. | `//go:build integration` |
+| Integration | testcontainers Redis 8.2: conformance suite, real `EVALSHA`/`NOSCRIPT` recovery, two `Store`s on one Redis never jointly exceed the limit, TTLs set. | `//go:build integration` |
 | Service | `Checker` with a stub `Limiter` that returns errors → fail-open/closed behaviour. | `internal/service` |
 | Transports | `httptest` for HTTP; `bufconn` for gRPC; golden JSON for responses. | `internal/httpapi`, `internal/grpcapi` |
 | End-to-end | `internal/server` test starts the full server on random ports with the memory backend. | `internal/server` |
