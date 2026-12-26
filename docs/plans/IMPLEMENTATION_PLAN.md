@@ -452,7 +452,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 
 ## M7 — CI and release (3 h)
 
-### - [ ] M7.1 CI workflow (NFR-07, NFR-08)
+### - [x] M7.1 CI workflow (NFR-07, NFR-08) — file written and linted, CI run UNVERIFIED until pushed
 **Files:** `.github/workflows/ci.yml`
 **Behaviour:** on push and pull request; jobs:
 1. `lint` — `actions/setup-go` with `go-version-file: go.mod`, `golangci/golangci-lint-action`.

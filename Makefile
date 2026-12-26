@@ -7,7 +7,9 @@ export GORACE ?= atexit_sleep_ms=0
 
 PKGS = $(shell go list ./... 2>/dev/null)
 
-.PHONY: vet test test-integration lint proto proto-tools cover bench check run docker loadtest
+COVER_THRESHOLD ?= 80
+
+.PHONY: vet test test-integration lint proto proto-tools cover cover-check bench check run docker loadtest
 
 vet:
 	@if [ -n "$(PKGS)" ]; then go vet ./...; fi
@@ -30,6 +32,10 @@ proto-tools:
 
 cover:
 	@if [ -n "$(PKGS)" ]; then go test -race -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -n 1; fi
+
+cover-check:
+	go test -race -coverpkg=./ratelimit,./ratelimit/algo,./ratelimit/memory,./ratelimit/redisstore -coverprofile=coverage.out ./ratelimit/...
+	go tool cover -func=coverage.out | awk -v threshold="$(COVER_THRESHOLD)" '/^total:/ { pct = $$3; gsub(/%/, "", pct); printf "Total coverage: %s (threshold: %s%%)\n", $$3, threshold; if (pct + 0 < threshold + 0) { exit 1 } }'
 
 bench:
 	@if [ -n "$(PKGS)" ]; then go test -run '^$$' -bench . -benchmem ./...; fi
