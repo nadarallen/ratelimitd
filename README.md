@@ -81,7 +81,7 @@ Content-Type: application/json
 Ratelimit-Limit: 20
 Ratelimit-Remaining: 19
 Ratelimit-Reset: 1
-Date: Sat, 26 Dec 2026 07:21:03 GMT
+Date: Sat, 26 Dec 2026 09:47:59 GMT
 Content-Length: 100
 
 {"allowed":true,"limit":20,"remaining":19,"retry_after_ms":0,"reset_after_ms":600,"degraded":false}
@@ -125,21 +125,21 @@ contracts, error handling, the security model and the testing strategy.
 
 ## Benchmarks
 
-Measured on one developer laptop (`Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz`, Go `go1.27.5`), Docker on the same machine, one run. These numbers are not a capacity claim.
+Measured on one developer laptop (`Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz`, Go `go1.27.5`, Redis 8.2), Docker on the same machine, one run. These numbers are not a capacity claim.
 
 | Benchmark | ns/op | allocs/op |
 |---|---|---|
-| Memory / token bucket (single key) | 321.2 | 2 |
-| Memory / GCRA (single key) | 314.4 | 2 |
-| Memory / sliding-window log (single key) | 334.2 | 2 |
-| Redis / GCRA (local) | 81,252 | 31 |
+| Memory / token bucket (single key) | 303.1 | 2 |
+| Memory / GCRA (single key) | 307.2 | 2 |
+| Memory / sliding-window log (single key) | 346.7 | 2 |
+| Redis / GCRA (local) | 84,263 | 31 |
 
 | k6 scenario | req/s | p50 | p99 | errors |
 |---|---|---|---|---|
-| HTTP check, 2 replicas + Redis | 2,000 | 0.62 ms | 5.49 ms | 0% |
-| gRPC check, 2 replicas + Redis | 2,000 | 0.40 ms | 4.42 ms | 0% |
+| HTTP check, 2 replicas + Redis | 2,000 | 0.60 ms | 6.26 ms | 0% |
+| gRPC check, 2 replicas + Redis | 2,000 | 0.39 ms | 6.62 ms | 0% |
 
-The distributed k6 test (`distributed.js`) fired 400 concurrent requests across both replicas and recorded 50 allowed total (39 on replica A, 11 on replica B, 0 degraded).
+The distributed k6 test (`distributed.js`) fired 400 concurrent requests across both replicas and recorded 50 allowed total (27 on replica A, 23 on replica B, 0 degraded).
 
 ## Security notes
 
