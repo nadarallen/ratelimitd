@@ -437,7 +437,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 **Acceptance:** `docker compose up -d --build && curl -fsS localhost:8081/readyz && curl -fsS localhost:8082/readyz && docker compose down`
 **Done when:** both replicas become ready; Prometheus shows both targets UP.
 
-### - [ ] M6.3 k6 load tests (FR-17, NFR-02, NFR-04)
+### - [x] M6.3 k6 load tests (FR-17, NFR-02, NFR-04)
 **Files:** `loadtest/k6/http.js`, `loadtest/k6/grpc.js`, `loadtest/k6/distributed.js`, `loadtest/README.md`
 **Behaviour:**
 - `http.js` — constant arrival rate (default 2 000 req/s for 30 s) over 10 000 random keys; thresholds `http_req_failed < 1%`, `p(99) < 10ms`; writes summary JSON to `loadtest/results/`.

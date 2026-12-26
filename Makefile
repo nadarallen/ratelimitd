@@ -7,7 +7,7 @@ export GORACE ?= atexit_sleep_ms=0
 
 PKGS = $(shell go list ./... 2>/dev/null)
 
-.PHONY: vet test test-integration lint proto proto-tools cover bench check run docker
+.PHONY: vet test test-integration lint proto proto-tools cover bench check run docker loadtest
 
 vet:
 	@if [ -n "$(PKGS)" ]; then go vet ./...; fi
@@ -41,3 +41,8 @@ run:
 
 docker:
 	docker compose up --build
+
+loadtest:
+	docker run --rm --network host --user "$$(id -u):$$(id -g)" -v "$$(pwd)/loadtest:/loadtest" grafana/k6:2.4.0 run /loadtest/k6/http.js
+	docker run --rm --network host --user "$$(id -u):$$(id -g)" -v "$$(pwd)/loadtest:/loadtest" -v "$$(pwd)/api/proto:/proto:ro" grafana/k6:2.4.0 run /loadtest/k6/grpc.js
+	docker run --rm --network host --user "$$(id -u):$$(id -g)" -v "$$(pwd)/loadtest:/loadtest" grafana/k6:2.4.0 run /loadtest/k6/distributed.js
