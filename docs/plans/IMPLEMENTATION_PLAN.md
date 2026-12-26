@@ -465,7 +465,7 @@ Cache Go modules; set `permissions: contents: read`; pin actions to major versio
 **Acceptance:** push a branch → all six jobs green on GitHub.
 **Done when:** CI badge in README is green.
 
-### - [ ] M7.2 Release workflow
+### - [ ] M7.2 Release workflow (workflow written and linted; waits for the user to push a tag)
 **Files:** `.github/workflows/release.yml`
 **Behaviour:** on tag `v*`: build and push `ghcr.io/nadarallen/ratelimitd:{tag,latest}` with `docker/build-push-action`
 using `GITHUB_TOKEN` (`permissions: packages: write`), multi-arch `linux/amd64,linux/arm64`. GHCR is free for public images.
