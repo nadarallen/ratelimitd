@@ -428,7 +428,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 **Acceptance:** `docker build -t ratelimitd:dev . && docker image inspect ratelimitd:dev --format '{{.Size}}'` (< 30 MB) `&& docker run --rm ratelimitd:dev -h`
 **Done when:** image builds, is < 30 MB and runs as non-root.
 
-### - [ ] M6.2 docker-compose stack (FR-16)
+### - [x] M6.2 docker-compose stack (FR-16)
 **Files:** `docker-compose.yml`, `deploy/prometheus.yml`, `configs/ratelimitd.compose.yaml`
 **Behaviour:** services `redis` (`redis:7.4-alpine`, healthcheck `redis-cli ping`), `ratelimitd-a` (ports 8081/9091),
 `ratelimitd-b` (8082/9092), both `depends_on: redis: condition: service_healthy`, sharing Redis; `prometheus`

@@ -1,0 +1,80 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    environment:
+      RATELIMITD_REDIS_PASSWORD: "${RATELIMITD_REDIS_PASSWORD:-}"
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$RATELIMITD_REDIS_PASSWORD" ]; then
+          exec redis-server --requirepass "$$RATELIMITD_REDIS_PASSWORD"
+        else
+          exec redis-server
+        fi
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$RATELIMITD_REDIS_PASSWORD" ]; then
+            REDISCLI_AUTH="$$RATELIMITD_REDIS_PASSWORD" redis-cli ping
+          else
+            redis-cli ping
+          fi | grep -q PONG
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  ratelimitd-a:
+    build: .
+    image: ratelimitd:compose
+    ports:
+      - "127.0.0.1:8081:8080"
+      - "127.0.0.1:9091:9090"
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      RATELIMITD_CONFIG: /etc/ratelimitd/config.yaml
+      RATELIMITD_REDIS_PASSWORD: "${RATELIMITD_REDIS_PASSWORD:-}"
+      RATELIMITD_API_TOKEN: "${RATELIMITD_API_TOKEN:-}"
+    volumes:
+      - ./configs/ratelimitd.compose.yaml:/etc/ratelimitd/config.yaml:ro
+    stop_grace_period: 10s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  ratelimitd-b:
+    image: ratelimitd:compose
+    pull_policy: never
+    ports:
+      - "127.0.0.1:8082:8080"
+      - "127.0.0.1:9092:9090"
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      RATELIMITD_CONFIG: /etc/ratelimitd/config.yaml
+      RATELIMITD_REDIS_PASSWORD: "${RATELIMITD_REDIS_PASSWORD:-}"
+      RATELIMITD_API_TOKEN: "${RATELIMITD_API_TOKEN:-}"
+    volumes:
+      - ./configs/ratelimitd.compose.yaml:/etc/ratelimitd/config.yaml:ro
+    stop_grace_period: 10s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    ports:
+      - "127.0.0.1:9095:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - ratelimitd-a
+      - ratelimitd-b
