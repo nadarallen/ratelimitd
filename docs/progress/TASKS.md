@@ -6,14 +6,9 @@
   one milestone per delegation, in its own worktree. Claude verifies (`make check`, race tests, gofmt,
   privacy/secret scan, deps vs ADR 0001, owned paths), runs an independent QA review from M1 on, asks the
   user before fast-forwarding and pushing `main`.
-- **HOLD (2026-12-17):** portfolio coordinator reserved the Antigravity pool for other projects. Launch no
-  Antigravity child until a `GO` message arrives from the portfolio coordinator thread.
-- **Last verified state:** M0–M5 complete, including the fixes from the M5 QA review, on `t3/ratelimitd-m5`.
-  `gofmt -l .`, `go vet ./...`, `go test -race -count=1 -p 2 ./...` and `golangci-lint run ./...` pass.
-  Not run: integration tests (`-tags integration`) and `govulncheck` (not installed).
-- **Next action:** M6 (packaging and load tests: Dockerfile, compose stack, k6). Not started.
-- **Blockers:** none recorded for M5. No CI until M7. M4 tooling is in GOPATH/bin: buf 1.76.0,
-  protoc-gen-go v1.36.12, protoc-gen-go-grpc 1.6.2.
+- **Last verified state:** M0–M5 complete on `main`. M6–M8.1 complete and M7 CI/release files written (not yet run on GitHub); M8.2 in progress (`scripts/demo.sh` written, README/screenshots pending), on branch `t3/ratelimitd-m6-m8`, nothing pushed.
+- **Next action:** M8.2 (run `scripts/demo.sh`, capture screenshots, update `README.md`).
+- **Blockers:** none recorded. M4 tooling is in GOPATH/bin: buf 1.76.0, protoc-gen-go v1.36.12, protoc-gen-go-grpc 1.6.2.
 
 ## Task board
 | Milestone | Status | Branch / notes |
@@ -24,9 +19,9 @@
 | M3 Config, service, HTTP | done | implemented on t3/ratelimitd-m3 (pending coordinator review) |
 | M4 gRPC API | done | t3/ratelimitd-m4; M4.1 and M4.2 complete; commit 2e48903 is M4.1 |
 | M5 Observability, auth, fail mode | done | t3/ratelimitd-m5; M5.1–M5.4 and QA review fixes |
-| M6 Packaging, load tests | todo | |
-| M7 CI and release | todo | |
-| M8 Benchmarks, demo, README | todo | |
+| M6 Packaging, load tests | done | t3/ratelimitd-m6-m8 |
+| M7 CI and release | in progress | t3/ratelimitd-m6-m8; files written, not run on GitHub |
+| M8 Benchmarks, demo, README | in progress | t3/ratelimitd-m6-m8; M8.1 done, M8.2 in progress |
 
 ## M4 re-review follow-ups (closed in M5)
 - Stream panic recovery: added; its wiring is covered by `TestStreamRecoverIsWiredThroughServer`.
