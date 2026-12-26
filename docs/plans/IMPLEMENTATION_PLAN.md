@@ -482,7 +482,7 @@ using `GITHUB_TOKEN` (`permissions: packages: write`), multi-arch `linux/amd64,l
 **Acceptance:** `go test -run '^$' -bench . -benchmem ./ratelimit/...`
 **Done when:** results pasted into the README benchmark table with machine/CPU and Go version noted.
 
-### - [ ] M8.2 Demo & README screenshots
+### - [x] M8.2 Demo & README screenshots
 **Files:** `docs/images/*.png`, `README.md`, `scripts/demo.sh`
 **Behaviour:** `scripts/demo.sh` starts the stack, fires a burst at both replicas with `curl`, and prints allowed/denied counts.
 Capture: (1) terminal showing the demo output, (2) Prometheus graph of `rate(ratelimitd_decisions_total[1m])` by result,

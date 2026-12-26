@@ -6,9 +6,9 @@
   one milestone per delegation, in its own worktree. Claude verifies (`make check`, race tests, gofmt,
   privacy/secret scan, deps vs ADR 0001, owned paths), runs an independent QA review from M1 on, asks the
   user before fast-forwarding and pushing `main`.
-- **Last verified state:** M0–M5 complete on `main`. M6–M8.1 complete and M7 CI/release files written (not yet run on GitHub); M8.2 in progress (`scripts/demo.sh` written, README/screenshots pending), on branch `t3/ratelimitd-m6-m8`, nothing pushed.
+- **Last verified state:** M0–M5 complete on `main`. M6–M8 complete and M7 CI/release files written (not yet run on GitHub), on branch `t3/ratelimitd-m6-m8`, nothing pushed.
 - **Redis 8.2 move:** Moved Redis from `7.4-alpine` to `8.2-alpine` (AGPLv3 open-source license option vs RSALv2/SSPLv1 in 7.4).
-- **Next action:** M8.2 (run `scripts/demo.sh`, capture screenshots, update `README.md`).
+- **Next action:** Owner's decision on the merge and the first release tag.
 - **Blockers:** none recorded. M4 tooling is in GOPATH/bin: buf 1.76.0, protoc-gen-go v1.36.12, protoc-gen-go-grpc 1.6.2.
 
 ## Task board
@@ -21,8 +21,8 @@
 | M4 gRPC API | done | t3/ratelimitd-m4; M4.1 and M4.2 complete; commit 2e48903 is M4.1 |
 | M5 Observability, auth, fail mode | done | t3/ratelimitd-m5; M5.1–M5.4 and QA review fixes |
 | M6 Packaging, load tests | done | t3/ratelimitd-m6-m8 |
-| M7 CI and release | in progress | t3/ratelimitd-m6-m8; files written, not run on GitHub |
-| M8 Benchmarks, demo, README | in progress | t3/ratelimitd-m6-m8; M8.1 done, M8.2 in progress |
+| M7 CI and release | files written; the release waits for a tag | t3/ratelimitd-m6-m8; files written, not run on GitHub |
+| M8 Benchmarks, demo, README | done | t3/ratelimitd-m6-m8; M8.1 and M8.2 complete |
 
 ## M4 re-review follow-ups (closed in M5)
 - Stream panic recovery: added; its wiring is covered by `TestStreamRecoverIsWiredThroughServer`.

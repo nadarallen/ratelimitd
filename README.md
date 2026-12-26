@@ -1,9 +1,11 @@
 # ratelimitd
 
+[![CI](https://github.com/nadarallen/ratelimitd/actions/workflows/ci.yml/badge.svg)](https://github.com/nadarallen/ratelimitd/actions/workflows/ci.yml)
+
 A rate-limiting **library and service** for distributed Go systems: token bucket, GCRA and sliding-window-log
 algorithms, an in-memory or Redis backend (atomic Lua scripts), and HTTP + gRPC APIs with Prometheus metrics.
 
-**Status: MVP complete on a branch, first release not published yet.**
+**Status: MVP complete. No release published yet.**
 
 ## The problem
 
@@ -65,6 +67,10 @@ Run the demo script (starts the stack, fires a burst at both replicas, prints al
 bash scripts/demo.sh
 ```
 
+Output from one run, showing 50 allowed of 120 requests (limit 50; the split between the two replicas differs from run to run, while the total stays 50):
+
+![Demo script output showing 50 allowed of 120 requests across two replicas](docs/images/demo.png)
+
 Check a request against the `api-default` policy:
 
 ```sh
@@ -112,6 +118,12 @@ make loadtest
 Policies are defined in `configs/ratelimitd.example.yaml`. Secrets (`RATELIMITD_REDIS_PASSWORD`,
 `RATELIMITD_API_TOKEN`) come only from environment variables.
 
+### Metrics
+
+Prometheus is available at `http://localhost:9095` when running the Compose stack. Below is the graph for `sum by (result) (rate(ratelimitd_decisions_total[1m]))` over about 3 minutes of light test traffic to both replicas:
+
+![Prometheus graph of ratelimitd_decisions_total rate by result](docs/images/prometheus.png)
+
 ## Architecture
 
 ```
@@ -140,6 +152,10 @@ Measured on one developer laptop (`Intel(R) Core(TM) i7-8550U CPU @ 1.80GHz`, Go
 | gRPC check, 2 replicas + Redis | 2,000 | 0.39 ms | 6.62 ms | 0% |
 
 The distributed k6 test (`distributed.js`) fired 400 concurrent requests across both replicas and recorded 50 allowed total (27 on replica A, 23 on replica B, 0 degraded).
+
+Output from the end of `loadtest/k6/distributed.js` showing 50 allowed (27 on A, 23 on B) and 0 degraded:
+
+![k6 distributed load test output showing 50 allowed and 0 degraded](docs/images/k6-distributed.png)
 
 ## Security notes
 
