@@ -252,7 +252,7 @@ round-trip exactly. Sliding log uses `ZREMRANGEBYSCORE key -inf (now-period)` in
 
 ### - [x] M2.4 Integration tests against real Redis (NFR-02)
 **Files:** `ratelimit/redisstore/integration_test.go` (`//go:build integration`)
-**Tests (testcontainers, `redis:7.4-alpine`):**
+**Tests (testcontainers, `redis:8.2-alpine`):**
 - `TestIntegrationConformance` — conformance suite against real Redis (real clock not needed: fake clock still supplies `now`; TTL-dependent scenarios use short periods and `Skip` the TTL scenario).
 - `TestIntegrationNoScriptRecovery` — `SCRIPT FLUSH`, then `Allow` still succeeds (EVAL fallback).
 - `TestIntegrationTwoStoresShareLimit` — two `Store`s with separate clients, 100 goroutines each on one key, burst 30 → total allowed == 30.
@@ -264,7 +264,7 @@ round-trip exactly. Sliding log uses `ZREMRANGEBYSCORE key -inf (now-period)` in
 
 ## M3 — Config, service and HTTP (7 h)
 
-### - [ ] M3.1 Config loading (FR-09)
+### - [x] M3.1 Config loading (FR-09)
 **Files:** `internal/config/config.go`, `internal/config/config_test.go`, `internal/config/testdata/{valid,dup_policy,bad_algo,bad_name}.yaml`, `configs/ratelimitd.example.yaml`
 **Signatures:**
 ```go
@@ -284,7 +284,7 @@ applied; env overrides from `getenv` (injected for tests).
 **Acceptance:** `go test -race ./internal/config/`
 **Done when:** tests pass.
 
-### - [ ] M3.2 Service checker (FR-09, FR-14 core)
+### - [x] M3.2 Service checker (FR-09, FR-14 core)
 **Files:** `internal/service/checker.go`, `internal/service/checker_test.go`
 **Signatures:** ARCHITECTURE §6.2 (metrics param may be nil until M5).
 **Tests:**
@@ -297,7 +297,7 @@ applied; env overrides from `getenv` (injected for tests).
 **Acceptance:** `go test -race ./internal/service/`
 **Done when:** tests pass.
 
-### - [ ] M3.3 HTTP API (FR-10, FR-12, NFR-05)
+### - [x] M3.3 HTTP API (FR-10, FR-12, NFR-05)
 **Files:** `internal/httpapi/handler.go`, `internal/httpapi/middleware.go`, `internal/httpapi/errors.go`, `internal/httpapi/handler_test.go`, `internal/httpapi/testdata/*.golden.json`
 **Signatures:**
 ```go
@@ -315,7 +315,7 @@ table in ARCHITECTURE §7.1. `http.MaxBytesReader` 4 KiB, `DisallowUnknownFields
 **Acceptance:** `go test -race ./internal/httpapi/`
 **Done when:** tests pass.
 
-### - [ ] M3.4 Server wiring and main (NFR-11)
+### - [x] M3.4 Server wiring and main (NFR-11)
 **Files:** `internal/server/server.go`, `internal/server/server_test.go`, `cmd/ratelimitd/main.go`
 **Signatures:**
 ```go
@@ -335,7 +335,7 @@ func (s *Server) HTTPAddr() string                                     // actual
 
 ## M4 — gRPC API (4 h)
 
-### - [ ] M4.1 Proto and code generation (FR-11)
+### - [x] M4.1 Proto and code generation (FR-11)
 **Files:** `api/proto/ratelimitd/v1/ratelimit.proto`, `buf.yaml`, `buf.gen.yaml`, `gen/ratelimitd/v1/*.pb.go`
 **Behaviour:** proto exactly as ARCHITECTURE §7.2. `buf.gen.yaml` uses local plugins `protoc-gen-go` and
 `protoc-gen-go-grpc` (installed with `go install`, versions pinned in the Makefile), `paths=source_relative`, out `gen`.
@@ -343,13 +343,12 @@ func (s *Server) HTTPAddr() string                                     // actual
 **Acceptance:** `buf lint && make proto && go build ./gen/... && git diff --exit-code gen/`
 **Done when:** generated code is committed and regenerating produces no diff.
 
-### - [ ] M4.2 gRPC server (FR-11)
+### - [x] M4.2 gRPC server (FR-11)
 **Files:** `internal/grpcapi/server.go`, `internal/grpcapi/errors.go`, `internal/grpcapi/server_test.go`; wire into `internal/server`
 **Signatures:**
 ```go
 func Register(s *grpc.Server, c *service.Checker)
 func toStatus(err error) error
-func UnaryAuth(token string) grpc.UnaryServerInterceptor // added in M5.3; no-op until then
 ```
 Health service (`grpc/health`) and reflection registered in `internal/server`; health status set from the backend ping.
 **Tests (bufconn):**
@@ -358,13 +357,13 @@ Health service (`grpc/health`) and reflection registered in `internal/server`; h
 - `TestGRPCHealth` — `Check` returns `SERVING` with a healthy stub, `NOT_SERVING` when ping fails.
 - `TestHTTPAndGRPCAgree` — same sequence through both transports on a shared memory store yields identical decisions.
 **Acceptance:** `go test -race ./internal/grpcapi/ ./internal/server/`
-**Done when:** tests pass; `grpcurl -plaintext localhost:9090 ratelimitd.v1.RateLimitService/Check` works against a running server.
+**Done when:** bufconn tests pass and a real loopback listener started by `server.Run` answers gRPC requests; no grpcurl dependency.
 
 ---
 
 ## M5 — Observability, auth, fail mode (4 h)
 
-### - [ ] M5.1 Prometheus metrics (FR-13)
+### - [x] M5.1 Prometheus metrics (FR-13)
 **Files:** `internal/metrics/metrics.go`, `internal/metrics/metrics_test.go`; instrument `service`, `httpapi`, `grpcapi`, `memory` gauge via a callback
 **Signatures:**
 ```go
@@ -384,7 +383,7 @@ Names and labels exactly as ARCHITECTURE §8. A nil `*Metrics` is safe to call (
 **Acceptance:** `go test -race ./internal/metrics/ ./internal/service/ ./internal/httpapi/`
 **Done when:** tests pass.
 
-### - [ ] M5.2 Structured logging (NFR-12)
+### - [x] M5.2 Structured logging (NFR-12)
 **Files:** `cmd/ratelimitd/main.go`, `internal/httpapi/middleware.go`, `internal/server/server.go`
 **Behaviour:** `slog.NewJSONHandler(os.Stderr)` with configured level; request log at `debug` includes policy and
 latency; key only at `debug`; startup log lists policies, backend type and whether auth is enabled (never the token).
@@ -394,7 +393,7 @@ latency; key only at `debug`; startup log lists policies, backend type and wheth
 **Acceptance:** `go test -race ./internal/...`
 **Done when:** tests pass.
 
-### - [ ] M5.3 Bearer-token auth (FR-15)
+### - [x] M5.3 Bearer-token auth (FR-15)
 **Files:** `internal/auth/auth.go`, `internal/auth/auth_test.go`; HTTP middleware + gRPC interceptor use it
 **Signatures:**
 ```go
@@ -409,7 +408,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 **Acceptance:** `go test -race ./internal/auth/ ./internal/httpapi/ ./internal/grpcapi/`
 **Done when:** tests pass.
 
-### - [ ] M5.4 Fail-mode end-to-end (FR-14)
+### - [x] M5.4 Fail-mode end-to-end (FR-14)
 **Files:** `internal/server/server_test.go` (extend)
 **Tests:**
 - `TestFailOpenWhenRedisDies` — miniredis backend; close miniredis; `/v1/check` → 200 `allowed:true, degraded:true`; `ratelimitd_decisions_total{result="degraded"}` incremented; `/readyz` → 503.
@@ -421,7 +420,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 
 ## M6 — Packaging and load tests (4 h)
 
-### - [ ] M6.1 Dockerfile (NFR-10)
+### - [x] M6.1 Dockerfile (NFR-10)
 **Files:** `Dockerfile`, `.dockerignore`
 **Behaviour:** multi-stage: `golang:<stable>-alpine` builder with `CGO_ENABLED=0 -trimpath -ldflags="-s -w"`, copy into
 `gcr.io/distroless/static-debian12:nonroot`; `EXPOSE 8080 9090`; config copied to `/etc/ratelimitd/config.yaml`.
@@ -429,16 +428,16 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 **Acceptance:** `docker build -t ratelimitd:dev . && docker image inspect ratelimitd:dev --format '{{.Size}}'` (< 30 MB) `&& docker run --rm ratelimitd:dev -h`
 **Done when:** image builds, is < 30 MB and runs as non-root.
 
-### - [ ] M6.2 docker-compose stack (FR-16)
+### - [x] M6.2 docker-compose stack (FR-16)
 **Files:** `docker-compose.yml`, `deploy/prometheus.yml`, `configs/ratelimitd.compose.yaml`
-**Behaviour:** services `redis` (`redis:7.4-alpine`, healthcheck `redis-cli ping`), `ratelimitd-a` (ports 8081/9091),
+**Behaviour:** services `redis` (`redis:8.2-alpine`, healthcheck `redis-cli ping`), `ratelimitd-a` (ports 8081/9091),
 `ratelimitd-b` (8082/9092), both `depends_on: redis: condition: service_healthy`, sharing Redis; `prometheus`
 (`prom/prometheus`, port 9095) scraping both. No secrets in the file; optional password through `${RATELIMITD_REDIS_PASSWORD:-}`.
 **Tests:** manual smoke script in the acceptance command.
 **Acceptance:** `docker compose up -d --build && curl -fsS localhost:8081/readyz && curl -fsS localhost:8082/readyz && docker compose down`
 **Done when:** both replicas become ready; Prometheus shows both targets UP.
 
-### - [ ] M6.3 k6 load tests (FR-17, NFR-02, NFR-04)
+### - [x] M6.3 k6 load tests (FR-17, NFR-02, NFR-04)
 **Files:** `loadtest/k6/http.js`, `loadtest/k6/grpc.js`, `loadtest/k6/distributed.js`, `loadtest/README.md`
 **Behaviour:**
 - `http.js` — constant arrival rate (default 2 000 req/s for 30 s) over 10 000 random keys; thresholds `http_req_failed < 1%`, `p(99) < 10ms`; writes summary JSON to `loadtest/results/`.
@@ -453,7 +452,7 @@ func UnaryInterceptor(token string) grpc.UnaryServerInterceptor  // skips grpc.h
 
 ## M7 — CI and release (3 h)
 
-### - [ ] M7.1 CI workflow (NFR-07, NFR-08)
+### - [x] M7.1 CI workflow (NFR-07, NFR-08) — file written and linted, CI run UNVERIFIED until pushed
 **Files:** `.github/workflows/ci.yml`
 **Behaviour:** on push and pull request; jobs:
 1. `lint` — `actions/setup-go` with `go-version-file: go.mod`, `golangci/golangci-lint-action`.
@@ -466,7 +465,7 @@ Cache Go modules; set `permissions: contents: read`; pin actions to major versio
 **Acceptance:** push a branch → all six jobs green on GitHub.
 **Done when:** CI badge in README is green.
 
-### - [ ] M7.2 Release workflow
+### - [ ] M7.2 Release workflow (workflow written and linted; waits for the user to push a tag)
 **Files:** `.github/workflows/release.yml`
 **Behaviour:** on tag `v*`: build and push `ghcr.io/nadarallen/ratelimitd:{tag,latest}` with `docker/build-push-action`
 using `GITHUB_TOKEN` (`permissions: packages: write`), multi-arch `linux/amd64,linux/arm64`. GHCR is free for public images.
@@ -477,13 +476,13 @@ using `GITHUB_TOKEN` (`permissions: packages: write`), multi-arch `linux/amd64,l
 
 ## M8 — Benchmarks, demo and README (4 h)
 
-### - [ ] M8.1 Go micro-benchmarks (FR-18, NFR-04)
+### - [x] M8.1 Go micro-benchmarks (FR-18, NFR-04)
 **Files:** `ratelimit/memory/bench_test.go`, `ratelimit/redisstore/bench_test.go` (miniredis and, under `integration`, real Redis), `ratelimit/algo/bench_test.go`
 **Benchmarks:** `BenchmarkAlgo/{token_bucket,gcra,sliding_window_log}`, `BenchmarkMemory/{alg}/{single_key,many_keys}` (with `b.RunParallel`), `BenchmarkRedis/{alg}` (real Redis, integration tag).
 **Acceptance:** `go test -run '^$' -bench . -benchmem ./ratelimit/...`
 **Done when:** results pasted into the README benchmark table with machine/CPU and Go version noted.
 
-### - [ ] M8.2 Demo & README screenshots
+### - [x] M8.2 Demo & README screenshots
 **Files:** `docs/images/*.png`, `README.md`, `scripts/demo.sh`
 **Behaviour:** `scripts/demo.sh` starts the stack, fires a burst at both replicas with `curl`, and prints allowed/denied counts.
 Capture: (1) terminal showing the demo output, (2) Prometheus graph of `rate(ratelimitd_decisions_total[1m])` by result,

@@ -1,0 +1,7 @@
+backend:
+  type: memory
+policies:
+  - name: Invalid_Name
+    algorithm: gcra
+    rate: 10
+    period: 1s

@@ -1,0 +1,7 @@
+backend:
+  type: memory
+policies:
+  - name: default
+    algorithm: gcra
+    rate: 10
+    period: 1s

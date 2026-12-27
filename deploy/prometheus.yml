@@ -1,0 +1,10 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: ratelimitd
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - ratelimitd-a:8080
+          - ratelimitd-b:8080
