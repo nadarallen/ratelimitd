@@ -7,6 +7,12 @@ algorithms, an in-memory or Redis backend (atomic Lua scripts), and HTTP + gRPC 
 
 **Status: MVP complete. No release published yet.**
 
+The demo sends 120 requests to two servers that share one limit of 50. Together they allow exactly 50:
+
+![Demo script output showing 50 allowed of 120 requests across two replicas](docs/images/demo.png)
+
+More pictures: [Prometheus graph](#metrics), [load test](#benchmarks).
+
 ## The problem
 
 Any public API needs to cap how often a client may call it: to stop abuse, protect downstream services and
@@ -21,6 +27,47 @@ burst 2× at window edges) and a plan for what happens when the store is down.
 - **Platform teams** running several services that need one central limiter reachable over HTTP or gRPC.
 - **Learners** comparing rate-limiting algorithms: the same conformance tests run against every algorithm and backend, and the
   benchmarks show what each costs.
+
+## How it works
+
+A service asks `ratelimitd` one question before it does any work: "may this client do this now?" The answer is yes or no, how many requests are left, and how long to wait.
+
+```mermaid
+flowchart LR
+    A["Service A"] -->|"HTTP"| R1["ratelimitd<br/>replica 1"]
+    B["Service B"] -->|"gRPC"| R2["ratelimitd<br/>replica 2"]
+    R1 --> Redis[("Redis<br/>shared counts")]
+    R2 --> Redis
+    R1 --> P["Prometheus"]
+    R2 --> P
+    Go["Go program"] -->|"as a library"| Mem["In-memory<br/>limiter"]
+```
+
+1. **Ask.** A client sends a policy name, a key (for example `user:42`) and a cost, over HTTP or gRPC.
+2. **Find the policy.** The limit comes from the server's YAML file. Clients only know its name, so they can't raise their own limit.
+3. **Decide in one step.** The algorithm runs inside Redis as one Lua script that reads, decides and saves. No other request can come in between, so replicas can't both hand out the last place.
+4. **Answer.** The reply says allowed or not, what remains and when to try again. Over HTTP, `Ratelimit-*` headers say the same.
+5. **Handle trouble.** If Redis doesn't answer in time, the server's `on_backend_error` setting decides: let requests through or refuse them. Requests let through this way are marked `degraded`, and every failure is counted.
+6. **Measure.** Every decision, error and delay is counted for Prometheus.
+
+The three algorithms suit different needs:
+
+| Algorithm | How to picture it | Good for |
+|---|---|---|
+| Token bucket | A bucket that refills steadily; every request takes a token | Short bursts with a steady average |
+| GCRA | The same result, but it stores only one time per key | Many keys, little memory |
+| Sliding-window log | A list of the times of recent requests | An exact "at most N per minute" |
+
+| Part | What it does | Code |
+|---|---|---|
+| Library | Types, algorithms, memory and Redis backends | `ratelimit/` |
+| Checker | Policies, what to do when Redis is down | `internal/service` |
+| APIs | HTTP and gRPC, sign-in with a token | `internal/httpapi`, `internal/grpcapi`, `internal/auth` |
+| Metrics | Prometheus counters | `internal/metrics` |
+| Program | Start, settings, clean stop | `cmd/ratelimitd`, `internal/server`, `internal/config` |
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the algorithms (with formulas), the Redis data model, the API
+contracts, error handling, the security model and the testing strategy.
 
 ## Features
 
@@ -67,9 +114,7 @@ Run the demo script (starts the stack, fires a burst at both replicas, prints al
 bash scripts/demo.sh
 ```
 
-Output from one run, showing 50 allowed of 120 requests (limit 50; the split between the two replicas differs from run to run, while the total stays 50):
-
-![Demo script output showing 50 allowed of 120 requests across two replicas](docs/images/demo.png)
+The picture at the top shows the output of one run. The split between the two replicas differs from run to run, while the total stays 50.
 
 Check a request against the `api-default` policy:
 
@@ -123,17 +168,6 @@ Policies are defined in `configs/ratelimitd.example.yaml`. Secrets (`RATELIMITD_
 Prometheus is available at `http://localhost:9095` when running the Compose stack. Below is the graph for `sum by (result) (rate(ratelimitd_decisions_total[1m]))` over about 3 minutes of light test traffic to both replicas:
 
 ![Prometheus graph of ratelimitd_decisions_total rate by result](docs/images/prometheus.png)
-
-## Architecture
-
-```
-HTTP / gRPC clients ──► ratelimitd replicas ──► Checker (policies, fail mode, metrics) ──► Limiter
-                                                                                           ├─ memory
-                                                                                           └─ Redis (Lua, atomic)
-```
-
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the algorithms (with formulas), the Redis data model, the API
-contracts, error handling, the security model and the testing strategy.
 
 ## Benchmarks
 
